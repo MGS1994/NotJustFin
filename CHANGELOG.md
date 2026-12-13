@@ -2,6 +2,12 @@
 
 All notable updates to **ReelFin** are documented automatically on every GitHub release.
 
+## v0.24.0 (2026-12-13)
+
+- fix(player): update UI chip props and resolve media IDs correctly (`87f64e7`)
+- fix(player): improve DV profile detection and API calls (`a5c4c4a`)
+- feat(player): add foreground service and SMB proxy for robust playback (`fd0ff67`)
+
 ## v0.23.0 (2026-12-12)
 
 - feat(playback): add start from beginning option and optimize Coil init (`0c33556`)
