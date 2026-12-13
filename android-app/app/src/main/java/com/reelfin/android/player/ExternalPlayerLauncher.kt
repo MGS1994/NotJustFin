@@ -106,7 +106,7 @@ object ExternalPlayerLauncher {
                 val service = JellyfinClient.createService(sess.serverUrl)
                 val auth = JellyfinClient.authHeader(sess.deviceId, sess.accessToken)
                 jf = runCatching {
-                    service.getItemDetails(auth, sess.userId, item.jellyfinItem?.id ?: item.id)
+                    service.getItemDetail(auth, sess.userId, item.jellyfinItem?.id ?: item.id)
                 }.getOrNull() ?: jf
             }
             val resolvedJf = jf

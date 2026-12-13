@@ -184,9 +184,11 @@ object DisplayHdrCapabilitiesHelper {
     }
 
     fun itemHasDolbyVisionProfile5(jfItem: JellyfinItem?): Boolean {
-        val video = jfItem?.videoStream ?: return false
+        val video = jfItem?.primaryMediaSource?.mediaStreams?.firstOrNull { it.type == "Video" }
+            ?: return false
         val combined = listOfNotNull(
             video.codec,
+            video.profile,
             video.videoRangeType,
             video.displayTitle
         ).joinToString(" ")
@@ -257,7 +259,6 @@ object HdmiAudioCapabilitiesHelper {
 
     fun detectCapabilities(context: Context): HdmiAudioCapabilitySummary {
         val detected = mutableListOf<String>()
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val platformAttrs = PlatformAudioAttributes.Builder()
             .setUsage(PlatformAudioAttributes.USAGE_MEDIA)
             .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MOVIE)
@@ -269,13 +270,13 @@ object HdmiAudioCapabilitiesHelper {
         fun isEncodingSupported(encoding: Int, channelMask: Int = AudioFormat.CHANNEL_OUT_5POINT1): Boolean {
             return runCatching {
                 when {
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && audioManager != null -> {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
                         val fmt = AudioFormat.Builder()
                             .setEncoding(encoding)
                             .setSampleRate(48_000)
                             .setChannelMask(channelMask)
                             .build()
-                        audioManager.getDirectPlaybackSupport(fmt, platformAttrs) !=
+                        AudioManager.getDirectPlaybackSupport(fmt, platformAttrs) !=
                             AudioManager.DIRECT_PLAYBACK_NOT_SUPPORTED
                     }
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
