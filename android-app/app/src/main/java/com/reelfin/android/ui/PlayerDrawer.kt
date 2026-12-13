@@ -487,7 +487,7 @@ internal fun PlayerSettingsDrawer(
                                         ).forEach { (modeKey, lbl) ->
                                             DrawerChipButton(
                                                 label = lbl,
-                                                active = playbackPreferences.audioPassthroughMode.equals(modeKey, ignoreCase = true),
+                                                selected = playbackPreferences.audioPassthroughMode.equals(modeKey, ignoreCase = true),
                                                 modifier = Modifier.weight(1f)
                                             ) {
                                                 onUpdatePreferences(playbackPreferences.copy(audioPassthroughMode = modeKey))
@@ -522,7 +522,7 @@ internal fun PlayerSettingsDrawer(
                                         ).forEach { (modeKey, lbl) ->
                                             DrawerChipButton(
                                                 label = lbl,
-                                                active = playbackPreferences.dolbyVisionFallbackMode.equals(modeKey, ignoreCase = true),
+                                                selected = playbackPreferences.dolbyVisionFallbackMode.equals(modeKey, ignoreCase = true),
                                                 modifier = Modifier.weight(1f)
                                             ) {
                                                 onUpdatePreferences(playbackPreferences.copy(dolbyVisionFallbackMode = modeKey))

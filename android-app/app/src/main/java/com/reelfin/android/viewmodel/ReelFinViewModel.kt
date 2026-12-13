@@ -674,12 +674,17 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 when {
+                    item.origin == MediaOrigin.OFFLINE || !item.localFilePath.isNullOrBlank() -> {
+                        OfflineDownloadManager.updateOfflinePosition(getApplication(), item.id, positionMs, durMs)
+                        if (item.id.startsWith("smb:")) {
+                            smbDb.updatePlaybackProgress(item.id, positionMs, durMs, true)
+                        }
+                    }
                     item.origin == MediaOrigin.SMB || item.id.startsWith("smb:") -> {
-                        val rawId = item.id.removePrefix("smb:")
-                        smbDb.updatePlaybackProgress(rawId, positionMs, durMs, true)
+                        smbDb.updatePlaybackProgress(item.id, positionMs, durMs, true)
                     }
                     session != null -> {
-                        val jfId = item.jellyfinItem?.id ?: item.id
+                        val jfId = item.jellyfinItem?.id ?: item.id.removePrefix("jf:")
                         val service = JellyfinClient.createService(session.serverUrl)
                         val auth = JellyfinClient.authHeader(session.deviceId, session.accessToken)
                         service.reportPlaybackStopped(

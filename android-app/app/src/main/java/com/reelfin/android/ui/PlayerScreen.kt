@@ -1302,7 +1302,7 @@ fun PlayerScreen(
 
                 val isAudioSinkInitFailure = error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ||
-                    generateSequence<Throwable?>(error) { it.cause }.any { it is AudioSink.InitializationException }
+                    generateSequence<Throwable>(error) { it.cause }.any { it is AudioSink.InitializationException }
 
                 if (isAudioSinkInitFailure && latestAudioPassthroughMode.equals("force", ignoreCase = true)) {
                     activeCompressedPassthrough = false
