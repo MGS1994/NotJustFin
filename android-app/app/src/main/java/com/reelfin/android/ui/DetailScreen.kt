@@ -1,5 +1,7 @@
 package com.reelfin.android.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -30,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -59,6 +62,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,6 +72,7 @@ import com.reelfin.android.data.MediaOrigin
 import com.reelfin.android.data.ServerSession
 import com.reelfin.android.data.UnifiedMediaItem
 import com.reelfin.android.data.UnifiedMediaMapper
+import com.reelfin.android.player.ExternalPlayerLauncher
 import com.reelfin.android.smb.OfflineDownloadRecord
 import com.reelfin.android.smb.SmbCatalogDatabase
 import com.reelfin.android.smb.SmbLibraryScraper
@@ -97,8 +102,10 @@ internal fun DetailScreen(
     onCancelOrDeleteDownload: (String) -> Unit,
     onBack: () -> Unit,
     onPlay: (UnifiedMediaItem, UnifiedMediaItem?, Boolean) -> Unit,
+    onExternalPlaybackProgress: (UnifiedMediaItem, Long) -> Unit = { _, _ -> },
     onMetadataUpdated: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isTv = LocalIsTv.current
     val isSmb = initialItem.origin == MediaOrigin.SMB
@@ -358,6 +365,60 @@ internal fun DetailScreen(
         onPlay(primaryTarget, primaryNext, true)
     }
 
+    var externalStatusNote by remember(initialItem.id) { mutableStateOf<String?>(null) }
+    var lastExternalTarget by remember(initialItem.id) { mutableStateOf<UnifiedMediaItem?>(null) }
+    LaunchedEffect(externalStatusNote) {
+        if (externalStatusNote != null) {
+            delay(3_200L)
+            externalStatusNote = null
+        }
+    }
+
+    val externalPlayerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val returnedMs = ExternalPlayerLauncher.extractReturnedPositionMs(result.data)
+        val launchedItem = lastExternalTarget
+        if (returnedMs != null && returnedMs > 0L && launchedItem != null) {
+            onExternalPlaybackProgress(launchedItem, returnedMs)
+            externalStatusNote = "Synced position from external player"
+        }
+    }
+
+    val canOpenExternal = !(item.type == "Series" && (isLoadingEpisodes || episodes.isEmpty()))
+
+    fun triggerExternalPlayer() {
+        if (!canOpenExternal) return
+        val target = primaryTarget
+        lastExternalTarget = target
+        externalStatusNote = "Preparing external stream..."
+        scope.launch {
+            val resolved = ExternalPlayerLauncher.resolveSpec(
+                context = context,
+                jellyfinSession = jellyfinSession,
+                item = target
+            )
+            resolved.onSuccess { spec ->
+                val baseIntent = ExternalPlayerLauncher.buildIntent(spec)
+                if (!ExternalPlayerLauncher.hasCompatiblePlayer(context, baseIntent)) {
+                    externalStatusNote = "No external video player installed (install VLC, mpv, or Kodi)"
+                    return@onSuccess
+                }
+                val launched = runCatching {
+                    externalPlayerLauncher.launch(ExternalPlayerLauncher.buildChooserIntent(spec))
+                    true
+                }.getOrDefault(false)
+                externalStatusNote = if (launched) {
+                    "Opening in external player..."
+                } else {
+                    "Could not launch external player"
+                }
+            }.onFailure { err ->
+                externalStatusNote = err.message ?: "Unable to prepare external stream"
+            }
+        }
+    }
+
     val meta = listOfNotNull(
         item.productionYear?.toString(),
         item.officialRating,
@@ -390,6 +451,7 @@ internal fun DetailScreen(
         val startOverFocus = remember { FocusRequester() }
         val myListFocus = remember { FocusRequester() }
         val watchedFocus = remember { FocusRequester() }
+        val externalFocus = remember { FocusRequester() }
         val fixMatchFocus = remember { FocusRequester() }
         val backFocus = remember { FocusRequester() }
         val firstSeasonFocus = remember { FocusRequester() }
@@ -616,6 +678,26 @@ internal fun DetailScreen(
                                     .focusRequester(watchedFocus)
                                     .focusProperties {
                                         left = myListFocus
+                                        right = when {
+                                            canOpenExternal -> externalFocus
+                                            isSmb -> fixMatchFocus
+                                            else -> backFocus
+                                        }
+                                        down = actionDownTarget
+                                    }
+                            )
+
+                            ExpressiveFocusButton(
+                                text = "External",
+                                icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                enabled = canOpenExternal,
+                                primary = false,
+                                onFocused = { focusedEpisode = null },
+                                onClick = ::triggerExternalPlayer,
+                                modifier = Modifier
+                                    .focusRequester(externalFocus)
+                                    .focusProperties {
+                                        left = watchedFocus
                                         right = if (isSmb) fixMatchFocus else backFocus
                                         down = actionDownTarget
                                     }
@@ -631,7 +713,7 @@ internal fun DetailScreen(
                                     modifier = Modifier
                                         .focusRequester(fixMatchFocus)
                                         .focusProperties {
-                                            left = watchedFocus
+                                            left = if (canOpenExternal) externalFocus else watchedFocus
                                             right = backFocus
                                             down = actionDownTarget
                                         }
@@ -647,7 +729,11 @@ internal fun DetailScreen(
                                 modifier = Modifier
                                     .focusRequester(backFocus)
                                     .focusProperties {
-                                        left = if (isSmb) fixMatchFocus else watchedFocus
+                                        left = when {
+                                            isSmb -> fixMatchFocus
+                                            canOpenExternal -> externalFocus
+                                            else -> watchedFocus
+                                        }
                                         down = actionDownTarget
                                     }
                             )
@@ -1029,6 +1115,25 @@ internal fun DetailScreen(
                     }
                 }
             }
+
+            externalStatusNote?.let { note ->
+                Surface(
+                    color = CarbonElevated.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 28.dp)
+                ) {
+                    Text(
+                        text = note,
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                    )
+                }
+            }
         }
     } else {
         // =========================================================================
@@ -1172,6 +1277,16 @@ internal fun DetailScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+
+                        Spacer(Modifier.height(10.dp))
+                        ExpressiveFocusButton(
+                            text = "Open in External Player",
+                            icon = Icons.AutoMirrored.Filled.OpenInNew,
+                            enabled = canOpenExternal,
+                            primary = false,
+                            onClick = ::triggerExternalPlayer,
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         if (item.type != "Series") {
                             Spacer(Modifier.height(10.dp))
@@ -1489,6 +1604,26 @@ internal fun DetailScreen(
                     .padding(16.dp)
                     .align(Alignment.TopStart)
             )
+
+            externalStatusNote?.let { note ->
+                Surface(
+                    color = CarbonElevated.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 20.dp)
+                ) {
+                    Text(
+                        text = note,
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+                }
+            }
         }
     }
 

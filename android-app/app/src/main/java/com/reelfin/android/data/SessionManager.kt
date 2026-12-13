@@ -43,7 +43,10 @@ data class PlaybackPreferences(
     val subtitleSizeScale: Float = 1.0f,
     val subtitleColorKey: String = "white", // "white", "amber", "yellow", "cyan"
     val subtitleBgStyle: String = "frosted", // "none", "frosted", "solid"
-    val subtitleBottomPadding: Float = 0.11f // 0.06f (low), 0.11f (default), 0.18f (high)
+    val subtitleBottomPadding: Float = 0.11f, // 0.06f (low), 0.11f (default), 0.18f (high)
+    val dolbyVisionFallbackMode: String = "auto", // "auto", "hdr10", "off"
+    val audioPassthroughMode: String = "auto", // "auto", "force", "pcm"
+    val preserveEmbeddedAssStyles: Boolean = false
 )
 
 class SessionManager(context: Context) {
@@ -214,9 +217,21 @@ class SessionManager(context: Context) {
     fun loadPlaybackPreferences(): PlaybackPreferences {
         val raw = prefs.getString(KEY_PLAYBACK_PREFS, null) ?: return PlaybackPreferences()
         return runCatching {
-            gson.fromJson(raw, PlaybackPreferences::class.java) ?: PlaybackPreferences()
+            val loaded = gson.fromJson(raw, PlaybackPreferences::class.java) ?: return@runCatching PlaybackPreferences()
+            // Guard against Gson leaving newly added String properties null when upgrading from older JSON
+            loaded.copy(
+                preferredAudioLanguage = loaded.preferredAudioLanguage.ifNullOrBlank("auto"),
+                preferredSubtitleLanguage = loaded.preferredSubtitleLanguage.ifNullOrBlank("off"),
+                subtitleColorKey = loaded.subtitleColorKey.ifNullOrBlank("white"),
+                subtitleBgStyle = loaded.subtitleBgStyle.ifNullOrBlank("frosted"),
+                dolbyVisionFallbackMode = loaded.dolbyVisionFallbackMode.ifNullOrBlank("auto"),
+                audioPassthroughMode = loaded.audioPassthroughMode.ifNullOrBlank("auto")
+            )
         }.getOrDefault(PlaybackPreferences())
     }
+
+    private fun String?.ifNullOrBlank(fallback: String): String =
+        if (this.isNullOrBlank()) fallback else this
 
     fun savePlaybackPreferences(playbackPrefs: PlaybackPreferences) {
         prefs.edit().putString(KEY_PLAYBACK_PREFS, gson.toJson(playbackPrefs)).apply()

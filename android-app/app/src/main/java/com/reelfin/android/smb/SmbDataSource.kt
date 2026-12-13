@@ -6,24 +6,15 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import com.hierynomus.msdtyp.AccessMask
-import com.hierynomus.msfscc.fileinformation.FileStandardInformation
-import com.hierynomus.mssmb2.SMB2CreateDisposition
-import com.hierynomus.mssmb2.SMB2ShareAccess
-import com.hierynomus.smbj.SMBClient
-import com.hierynomus.smbj.connection.Connection
-import com.hierynomus.smbj.session.Session
-import com.hierynomus.smbj.share.DiskShare
 import com.hierynomus.smbj.share.File as SmbFile
 import com.reelfin.android.data.SmbShareConfig
 import java.io.IOException
-import java.util.EnumSet
 import kotlin.math.min
 
 /**
  * Resilient seekable Media3 DataSource streaming raw MKV/MP4/AVI/TS media over SMB2/SMB3
- * with negotiated chunk read-ahead buffering, full SMB share-access flags, unknown-length fallback,
- * and automatic transparent reconnect on transient Wi-Fi/NAS hiccups.
+ * backed by SmbClientManager's pooled authenticated share sessions with negotiated chunk
+ * read-ahead buffering and automatic transparent reconnect on transient Wi-Fi/NAS hiccups.
  */
 @UnstableApi
 class SmbDataSource(
@@ -32,10 +23,6 @@ class SmbDataSource(
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     private var uri: Uri? = null
-    private var client: SMBClient? = null
-    private var connection: Connection? = null
-    private var session: Session? = null
-    private var diskShare: DiskShare? = null
     private var smbFile: SmbFile? = null
 
     // -1L indicates unknown length (stream until SMB EOF) so 0-length metadata quirks never abort playback
@@ -50,53 +37,15 @@ class SmbDataSource(
     private var bufferStartOffset: Long = -1L
     private var bufferValidLength: Int = 0
 
-    private fun openHandle() {
+    private fun openHandle(forceReconnect: Boolean = false) {
         closeHandlesOnly()
-        val safePath = SmbClientManager.sanitizeRelativePath(relativePath)
-        if (safePath.isBlank()) {
-            throw IOException("SMB file path is empty.")
+        if (forceReconnect) {
+            SmbClientManager.invalidatePooledShare(share)
         }
-        val smbClient = SmbClientManager.createClient()
-        client = smbClient
-
-        val conn = smbClient.connect(share.host.trim(), share.port)
-        connection = conn
-
-        val negotiatedMax = runCatching { conn.negotiatedProtocol.maxReadSize }.getOrDefault(readBuffer.size)
-        maxChunkBytes = negotiatedMax.coerceIn(64 * 1024, readBuffer.size)
-
-        val sess = conn.authenticate(SmbClientManager.buildAuth(share))
-        session = sess
-
-        val ds = sess.connectShare(share.shareName.trim()) as? DiskShare
-            ?: throw IOException("SMB share '${share.shareName}' is not accessible as a disk share.")
-        diskShare = ds
-
-        val file = ds.openFile(
-            safePath,
-            EnumSet.of(AccessMask.GENERIC_READ),
-            null,
-            EnumSet.of(
-                SMB2ShareAccess.FILE_SHARE_READ,
-                SMB2ShareAccess.FILE_SHARE_WRITE,
-                SMB2ShareAccess.FILE_SHARE_DELETE
-            ),
-            SMB2CreateDisposition.FILE_OPEN,
-            null
-        )
-        smbFile = file
-
-        val stdLen = runCatching {
-            file.getFileInformation(FileStandardInformation::class.java).endOfFile
-        }.getOrDefault(0L)
-        val resolvedLen = if (stdLen > 0L) {
-            stdLen
-        } else {
-            runCatching {
-                file.fileInformation.standardInformation.endOfFile
-            }.getOrDefault(0L)
-        }
-        fileSize = if (resolvedLen > 0L) resolvedLen else C.LENGTH_UNSET.toLong()
+        val openedFile = SmbClientManager.openPooledFile(share, relativePath)
+        smbFile = openedFile.file
+        maxChunkBytes = openedFile.maxReadSize.coerceIn(64 * 1024, readBuffer.size)
+        fileSize = if (openedFile.fileSize > 0L) openedFile.fileSize else C.LENGTH_UNSET.toLong()
     }
 
     override fun open(dataSpec: DataSpec): Long {
@@ -104,7 +53,7 @@ class SmbDataSource(
         transferInitializing(dataSpec)
 
         try {
-            if (smbFile == null || connection?.isConnected != true) {
+            if (smbFile == null) {
                 openHandle()
             }
             val knownSize = fileSize
@@ -187,7 +136,7 @@ class SmbDataSource(
                 lastError = e
                 if (attempt < 2) {
                     runCatching { Thread.sleep(200L * (attempt + 1)) }
-                    runCatching { openHandle() }
+                    runCatching { openHandle(forceReconnect = true) }
                 }
             }
         }
@@ -216,14 +165,6 @@ class SmbDataSource(
     private fun closeHandlesOnly() {
         runCatching { smbFile?.close() }
         smbFile = null
-        runCatching { diskShare?.close() }
-        diskShare = null
-        runCatching { session?.close() }
-        session = null
-        runCatching { connection?.close() }
-        connection = null
-        runCatching { client?.close() }
-        client = null
         bufferStartOffset = -1L
         bufferValidLength = 0
     }

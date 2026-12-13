@@ -1,16 +1,29 @@
 package com.reelfin.android.player
 
 import android.app.Activity
+import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.media.AudioAttributes as PlatformAudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.view.Display
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioCapabilities
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import com.reelfin.android.data.ChapterInfo
+import com.reelfin.android.data.JellyfinItem
 import com.reelfin.android.data.MediaSegmentInfo
 import com.reelfin.android.data.PlaybackPreferences
 import kotlin.math.abs
@@ -130,12 +143,224 @@ object SubtitleStyleHelper {
             Color.BLACK,
             Typeface.DEFAULT_BOLD
         )
-        view.setApplyEmbeddedStyles(false)
-        view.setApplyEmbeddedFontSizes(false)
+        view.setApplyEmbeddedStyles(prefs.preserveEmbeddedAssStyles)
+        view.setApplyEmbeddedFontSizes(prefs.preserveEmbeddedAssStyles)
         view.setStyle(style)
         val clampedScale = prefs.subtitleSizeScale.coerceIn(0.75f, 1.6f)
         view.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * clampedScale)
         view.setBottomPaddingFraction(prefs.subtitleBottomPadding.coerceIn(0.04f, 0.24f))
+    }
+}
+
+/**
+ * Inspects Android Display HDR capabilities and Dolby Vision codec profile strings
+ * so Dolby Vision Profile 7/8 remuxes can fall back cleanly to their HDR10 HEVC base layer
+ * while protecting Profile 5 (IPTPQc2, no HDR10 base layer) from purple/green color corruption.
+ */
+object DisplayHdrCapabilitiesHelper {
+
+    fun supportsDolbyVision(activity: Activity?): Boolean {
+        if (activity == null) return false
+        return runCatching {
+            val display: Display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                activity.display
+            } else {
+                @Suppress("DEPRECATION")
+                activity.windowManager.defaultDisplay
+            } ?: return@runCatching false
+            val hdrTypes = display.hdrCapabilities?.supportedHdrTypes ?: return@runCatching false
+            hdrTypes.contains(Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION)
+        }.getOrDefault(false)
+    }
+
+    fun isDolbyVisionProfile5(codecs: String?): Boolean {
+        if (codecs.isNullOrBlank()) return false
+        val lower = codecs.lowercase()
+        return lower.contains("dvhe.05") ||
+            lower.contains("dvh1.05") ||
+            lower.contains("dav1.05") ||
+            lower.contains("profile 5") ||
+            lower.contains("dvp5")
+    }
+
+    fun itemHasDolbyVisionProfile5(jfItem: JellyfinItem?): Boolean {
+        val video = jfItem?.videoStream ?: return false
+        val combined = listOfNotNull(
+            video.codec,
+            video.videoRangeType,
+            video.displayTitle
+        ).joinToString(" ")
+        return isDolbyVisionProfile5(combined)
+    }
+
+    fun shouldFallbackDvToHevc(
+        mode: String,
+        displaySupportsDv: Boolean,
+        isProfile5: Boolean
+    ): Boolean {
+        if (isProfile5) return false
+        return when (mode.lowercase()) {
+            "hdr10" -> true
+            "off" -> false
+            else -> !displaySupportsDv // "auto"
+        }
+    }
+}
+
+/**
+ * Custom Media3 MediaCodecSelector that maps `video/dolby-vision` to hardware `video/hevc`
+ * decoders when Dolby Vision Profile 7/8 HDR10 fallback is active.
+ */
+@UnstableApi
+class DolbyVisionFallbackCodecSelector(
+    private val fallbackDvToHevc: Boolean
+) : MediaCodecSelector {
+    override fun getDecoderInfos(
+        mimeType: String,
+        requiresSecureDecoder: Boolean,
+        requiresTunnelingDecoder: Boolean
+    ): MutableList<MediaCodecInfo> {
+        if (fallbackDvToHevc && mimeType.equals(MimeTypes.VIDEO_DOLBY_VISION, ignoreCase = true)) {
+            val hevcDecoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                MimeTypes.VIDEO_H265,
+                requiresSecureDecoder,
+                requiresTunnelingDecoder
+            )
+            if (hevcDecoders.isNotEmpty()) {
+                return hevcDecoders
+            }
+        }
+        return MediaCodecSelector.DEFAULT.getDecoderInfos(
+            mimeType,
+            requiresSecureDecoder,
+            requiresTunnelingDecoder
+        )
+    }
+}
+
+data class HdmiAudioCapabilitySummary(
+    val supportedLabels: List<String>,
+    val supportsPassthrough: Boolean
+) {
+    fun summaryLine(): String =
+        if (supportedLabels.isEmpty()) "Stereo PCM" else supportedLabels.joinToString(" · ")
+}
+
+/**
+ * Tiered HDMI audio passthrough detector and Media3 DefaultAudioSink factory:
+ * - API 33+: AudioManager.getDirectPlaybackSupport()
+ * - API 29-32: AudioTrack.isDirectPlaybackSupported()
+ * - API 26-28: Media3 AudioCapabilities.getCapabilities()
+ */
+@UnstableApi
+object HdmiAudioCapabilitiesHelper {
+
+    fun detectCapabilities(context: Context): HdmiAudioCapabilitySummary {
+        val detected = mutableListOf<String>()
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val platformAttrs = PlatformAudioAttributes.Builder()
+            .setUsage(PlatformAudioAttributes.USAGE_MEDIA)
+            .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MOVIE)
+            .build()
+        val legacyCaps = runCatching {
+            AudioCapabilities.getCapabilities(context, Media3AudioAttributes.DEFAULT, null)
+        }.getOrNull()
+
+        fun isEncodingSupported(encoding: Int, channelMask: Int = AudioFormat.CHANNEL_OUT_5POINT1): Boolean {
+            return runCatching {
+                when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && audioManager != null -> {
+                        val fmt = AudioFormat.Builder()
+                            .setEncoding(encoding)
+                            .setSampleRate(48_000)
+                            .setChannelMask(channelMask)
+                            .build()
+                        audioManager.getDirectPlaybackSupport(fmt, platformAttrs) !=
+                            AudioManager.DIRECT_PLAYBACK_NOT_SUPPORTED
+                    }
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                        val fmt = AudioFormat.Builder()
+                            .setEncoding(encoding)
+                            .setSampleRate(48_000)
+                            .setChannelMask(channelMask)
+                            .build()
+                        @Suppress("DEPRECATION")
+                        AudioTrack.isDirectPlaybackSupported(fmt, platformAttrs)
+                    }
+                    else -> legacyCaps?.supportsEncoding(encoding) == true
+                }
+            }.getOrDefault(false)
+        }
+
+        if (isEncodingSupported(AudioFormat.ENCODING_AC3)) detected += "AC3"
+        if (isEncodingSupported(AudioFormat.ENCODING_E_AC3)) detected += "E-AC3"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            isEncodingSupported(AudioFormat.ENCODING_E_AC3_JOC)
+        ) {
+            detected += "Atmos"
+        }
+        if (isEncodingSupported(AudioFormat.ENCODING_DTS)) detected += "DTS"
+        if (isEncodingSupported(AudioFormat.ENCODING_DTS_HD)) detected += "DTS-HD"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            isEncodingSupported(AudioFormat.ENCODING_DOLBY_TRUEHD, AudioFormat.CHANNEL_OUT_7POINT1_SURROUND)
+        ) {
+            detected += "TrueHD"
+        }
+
+        return HdmiAudioCapabilitySummary(
+            supportedLabels = detected,
+            supportsPassthrough = detected.isNotEmpty()
+        )
+    }
+
+    fun buildAudioSink(
+        context: Context,
+        mode: String,
+        enableFloatOutput: Boolean,
+        enableAudioTrackPlaybackParams: Boolean
+    ): DefaultAudioSink {
+        val builder = DefaultAudioSink.Builder(context)
+            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+
+        when (mode.lowercase()) {
+            "pcm" -> {
+                @Suppress("DEPRECATION")
+                builder.setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+            }
+            "force" -> {
+                val encodings = mutableListOf(
+                    C.ENCODING_PCM_16BIT,
+                    C.ENCODING_AC3,
+                    C.ENCODING_E_AC3,
+                    C.ENCODING_DTS,
+                    C.ENCODING_DTS_HD
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    encodings += C.ENCODING_E_AC3_JOC
+                    encodings += C.ENCODING_DOLBY_TRUEHD
+                }
+                @Suppress("DEPRECATION")
+                builder.setAudioCapabilities(AudioCapabilities(encodings.toIntArray(), 8))
+            }
+            // "auto": deliberately leave setAudioCapabilities unset so Media3 1.6.1 keeps its
+            // live AudioCapabilitiesReceiver for dynamic HDMI TV/AVR hot-plugging.
+        }
+        return builder.build()
+    }
+
+    fun isCompressedBitstreamMime(mimeType: String?): Boolean {
+        if (mimeType.isNullOrBlank()) return false
+        return when (mimeType.lowercase()) {
+            MimeTypes.AUDIO_AC3,
+            MimeTypes.AUDIO_E_AC3,
+            MimeTypes.AUDIO_E_AC3_JOC,
+            MimeTypes.AUDIO_DTS,
+            MimeTypes.AUDIO_DTS_HD,
+            MimeTypes.AUDIO_DTS_X,
+            MimeTypes.AUDIO_TRUEHD -> true
+            else -> false
+        }
     }
 }
 

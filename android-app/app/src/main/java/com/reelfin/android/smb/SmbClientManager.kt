@@ -12,12 +12,17 @@ import com.hierynomus.security.bc.BCSecurityProvider
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.connection.Connection
+import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
+import com.hierynomus.smbj.share.File as SmbFile
 import com.reelfin.android.data.SmbShareConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.util.EnumSet
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class SmbRemoteEntry(
@@ -58,6 +63,122 @@ data class CachedSmbSubtitle(
 )
 
 object SmbClientManager {
+
+    data class PooledSmbShare(
+        val client: SMBClient,
+        val connection: Connection,
+        val session: Session,
+        val diskShare: DiskShare,
+        val maxReadSize: Int
+    ) {
+        fun isHealthy(): Boolean = runCatching {
+            connection.isConnected && diskShare.isConnected
+        }.getOrDefault(false)
+
+        fun closeQuietly() {
+            runCatching { diskShare.close() }
+            runCatching { session.close() }
+            runCatching { connection.close() }
+            runCatching { client.close() }
+        }
+    }
+
+    data class OpenedPooledSmbFile(
+        val file: SmbFile,
+        val fileSize: Long,
+        val maxReadSize: Int
+    )
+
+    private val shareLocks = ConcurrentHashMap<String, Any>()
+    private val sharePool = ConcurrentHashMap<String, PooledSmbShare>()
+
+    private fun sharePoolKey(share: SmbShareConfig): String =
+        "${share.host.trim().lowercase()}:${share.port}/${share.shareName.trim().lowercase()}|${share.username.trim()}|${share.domain.trim()}|${share.isGuest}"
+
+    fun acquirePooledShare(share: SmbShareConfig): PooledSmbShare {
+        val key = sharePoolKey(share)
+        val lock = shareLocks.computeIfAbsent(key) { Any() }
+        synchronized(lock) {
+            val existing = sharePool[key]
+            if (existing != null && existing.isHealthy()) {
+                return existing
+            }
+            existing?.closeQuietly()
+            sharePool.remove(key)
+
+            val smbClient = createClient()
+            try {
+                val conn = smbClient.connect(share.host.trim(), share.port)
+                val negotiatedMax = runCatching { conn.negotiatedProtocol.maxReadSize }
+                    .getOrDefault(256 * 1024)
+                    .coerceIn(64 * 1024, 256 * 1024)
+                val sess = conn.authenticate(buildAuth(share))
+                val ds = sess.connectShare(share.shareName.trim()) as? DiskShare
+                    ?: throw IOException("SMB share '${share.shareName}' is not accessible as a disk share.")
+                val pooled = PooledSmbShare(smbClient, conn, sess, ds, negotiatedMax)
+                sharePool[key] = pooled
+                return pooled
+            } catch (e: Exception) {
+                runCatching { smbClient.close() }
+                throw e
+            }
+        }
+    }
+
+    fun invalidatePooledShare(share: SmbShareConfig) {
+        val key = sharePoolKey(share)
+        val lock = shareLocks.computeIfAbsent(key) { Any() }
+        synchronized(lock) {
+            sharePool.remove(key)?.closeQuietly()
+        }
+    }
+
+    /**
+     * Opens a dedicated per-request SMB file handle over a pooled authenticated share session.
+     * Transparently reconnects once if a stale/timed-out NAS session fails.
+     * Callers MUST close only the returned [OpenedPooledSmbFile.file] handle, never the shared DiskShare.
+     */
+    fun openPooledFile(share: SmbShareConfig, relativePath: String): OpenedPooledSmbFile {
+        val safePath = sanitizeRelativePath(relativePath)
+        if (safePath.isBlank()) {
+            throw IOException("SMB file path is empty.")
+        }
+        var lastError: Exception? = null
+        for (attempt in 0..1) {
+            try {
+                val pooled = acquirePooledShare(share)
+                val file = pooled.diskShare.openFile(
+                    safePath,
+                    EnumSet.of(AccessMask.GENERIC_READ),
+                    null,
+                    EnumSet.of(
+                        SMB2ShareAccess.FILE_SHARE_READ,
+                        SMB2ShareAccess.FILE_SHARE_WRITE,
+                        SMB2ShareAccess.FILE_SHARE_DELETE
+                    ),
+                    SMB2CreateDisposition.FILE_OPEN,
+                    null
+                )
+                val stdLen = runCatching {
+                    file.getFileInformation(FileStandardInformation::class.java).endOfFile
+                }.getOrDefault(0L)
+                val resolvedLen = if (stdLen > 0L) {
+                    stdLen
+                } else {
+                    runCatching { file.fileInformation.standardInformation.endOfFile }.getOrDefault(0L)
+                }
+                return OpenedPooledSmbFile(
+                    file = file,
+                    fileSize = if (resolvedLen > 0L) resolvedLen else -1L,
+                    maxReadSize = pooled.maxReadSize
+                )
+            } catch (e: Exception) {
+                lastError = e
+                invalidatePooledShare(share)
+            }
+        }
+        throw IOException("Unable to open pooled SMB file '$safePath': ${lastError?.message}", lastError)
+    }
 
     fun createClient(): SMBClient {
         val config = SmbConfig.builder()

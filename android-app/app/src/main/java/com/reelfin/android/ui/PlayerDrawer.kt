@@ -64,6 +64,7 @@ import com.reelfin.android.data.ChapterInfo
 import com.reelfin.android.data.JellyfinItem
 import com.reelfin.android.data.PlaybackPreferences
 import com.reelfin.android.data.UnifiedMediaItem
+import com.reelfin.android.player.HdmiAudioCapabilitySummary
 import com.reelfin.android.tv.LocalIsTv
 import com.reelfin.android.ui.theme.CarbonElevated
 import com.reelfin.android.ui.theme.CarbonSurface
@@ -101,6 +102,10 @@ internal fun PlayerSettingsDrawer(
     subtitleOffsetMs: Long,
     playbackPreferences: PlaybackPreferences,
     matchedDisplayHz: Float?,
+    displaySupportsDv: Boolean = false,
+    detectedDvProfile5: Boolean = false,
+    hdmiAudioSummary: HdmiAudioCapabilitySummary = HdmiAudioCapabilitySummary(emptyList(), false),
+    activeCompressedPassthrough: Boolean = false,
     resizeLabels: List<String>,
     resizeModeIndex: Int,
     chapters: List<ChapterInfo>,
@@ -430,6 +435,21 @@ internal fun PlayerSettingsDrawer(
                                             }
                                         }
                                     }
+                                    item { DrawerSectionHeader("Styled Subtitles (ASS / SSA)") }
+                                    item {
+                                        DrawerOptionRow(
+                                            label = "Preserve Embedded ASS/SSA Styles",
+                                            selected = playbackPreferences.preserveEmbeddedAssStyles,
+                                            onClick = {
+                                                val next = !playbackPreferences.preserveEmbeddedAssStyles
+                                                onUpdatePreferences(playbackPreferences.copy(preserveEmbeddedAssStyles = next))
+                                                onShowToast(
+                                                    if (next) "Embedded ASS/SSA styles enabled"
+                                                    else "Custom ReelFin subtitle style applied"
+                                                )
+                                            }
+                                        )
+                                    }
                                 }
                             }
 
@@ -444,6 +464,92 @@ internal fun PlayerSettingsDrawer(
                                             }
                                         }
                                     }
+                                }
+                                if (activeCompressedPassthrough) {
+                                    item {
+                                        Text(
+                                            text = "Dialogue Boost & Speed (1.0x) are bypassed while HDMI bitstream passthrough is active.",
+                                            color = TextSecondary,
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+
+                                item { DrawerSectionHeader("HDMI Audio Output") }
+                                item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                        listOf(
+                                            "auto" to "Auto",
+                                            "force" to "Force HDMI",
+                                            "pcm" to "PCM Only"
+                                        ).forEach { (modeKey, lbl) ->
+                                            DrawerChipButton(
+                                                label = lbl,
+                                                active = playbackPreferences.audioPassthroughMode.equals(modeKey, ignoreCase = true),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                onUpdatePreferences(playbackPreferences.copy(audioPassthroughMode = modeKey))
+                                                onShowToast(
+                                                    when (modeKey) {
+                                                        "force" -> "Audio Output: Force HDMI Passthrough"
+                                                        "pcm" -> "Audio Output: PCM Only"
+                                                        else -> "Audio Output: Auto HDMI"
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                item {
+                                    Text(
+                                        text = "HDMI Ready: ${hdmiAudioSummary.summaryLine()}",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                    )
+                                }
+
+                                item { DrawerSectionHeader("Dolby Vision Fallback") }
+                                item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                        listOf(
+                                            "auto" to "Auto",
+                                            "hdr10" to "Force HDR10",
+                                            "off" to "Native DV"
+                                        ).forEach { (modeKey, lbl) ->
+                                            DrawerChipButton(
+                                                label = lbl,
+                                                active = playbackPreferences.dolbyVisionFallbackMode.equals(modeKey, ignoreCase = true),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                onUpdatePreferences(playbackPreferences.copy(dolbyVisionFallbackMode = modeKey))
+                                                onShowToast(
+                                                    when (modeKey) {
+                                                        "hdr10" -> "Dolby Vision: Force HDR10 (Profile 7/8)"
+                                                        "off" -> "Dolby Vision: Native Decoder"
+                                                        else -> "Dolby Vision: Auto Fallback"
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                item {
+                                    val dvNote = when {
+                                        detectedDvProfile5 -> "Profile 5 detected — native decoder kept to prevent color shift."
+                                        displaySupportsDv -> "Display supports Dolby Vision (Profile 7/8 can still force HDR10)."
+                                        else -> "Display lacks Dolby Vision — Auto decodes Profile 7/8 as HDR10."
+                                    }
+                                    Text(
+                                        text = dvNote,
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                    )
                                 }
 
                                 if (isTv) {
@@ -501,14 +607,15 @@ internal fun PlayerSettingsDrawer(
                                             )
                                         }
                                     }
-                                    item { DrawerSectionHeader("External Player") }
-                                    item {
-                                        DrawerOptionRow(
-                                            label = "Open in External Player (VLC / MX / Nova)",
-                                            selected = false,
-                                            onClick = onOpenExternalPlayer
-                                        )
-                                    }
+                                }
+
+                                item { DrawerSectionHeader("External Player") }
+                                item {
+                                    DrawerOptionRow(
+                                        label = "Open in External Player (VLC / mpv / Kodi)",
+                                        selected = false,
+                                        onClick = onOpenExternalPlayer
+                                    )
                                 }
 
                                 item { DrawerSectionHeader("Video Aspect Ratio") }
@@ -576,7 +683,20 @@ internal fun PlayerSettingsDrawer(
                                         .filter { it.isNotBlank() }
                                         .joinToString(" · ")
                                         .ifBlank { "Hardware / FFmpeg" },
-                                    if (playbackPreferences.audioBoostDb > 0) "Audio Boost" to "+${playbackPreferences.audioBoostDb} dB" else null,
+                                    "HDMI Audio Ready" to hdmiAudioSummary.summaryLine(),
+                                    "Audio Output Mode" to when (playbackPreferences.audioPassthroughMode.lowercase()) {
+                                        "force" -> "Force HDMI Passthrough"
+                                        "pcm" -> "PCM Only"
+                                        else -> "Auto HDMI"
+                                    },
+                                    "Dolby Vision Mode" to when (playbackPreferences.dolbyVisionFallbackMode.lowercase()) {
+                                        "hdr10" -> "Force HDR10 (Profile 7/8)"
+                                        "off" -> "Native DV"
+                                        else -> if (displaySupportsDv) "Auto (Native DV)" else "Auto (HDR10 Fallback)"
+                                    },
+                                    if (playbackPreferences.audioBoostDb > 0) {
+                                        "Audio Boost" to if (activeCompressedPassthrough) "Bypassed (Passthrough)" else "+${playbackPreferences.audioBoostDb} dB"
+                                    } else null,
                                     "Subtitle" to telemetry.activeSubtitle,
                                     if (subtitleOffsetMs != 0L) "Subtitle Delay" to String.format("%+.2fs", subtitleOffsetMs / 1000.0) else null,
                                     "Aspect Mode" to currentResizeLabel,

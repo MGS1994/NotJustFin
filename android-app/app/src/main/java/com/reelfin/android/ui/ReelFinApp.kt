@@ -183,6 +183,7 @@ fun ReelFinApp(
                 onUpdatePreferences = vm::updatePlaybackPreferences,
                 onPlayNext = vm::playNextEpisode,
                 onPlaybackCompleted = vm::completePlayback,
+                onExternalPlaybackProgress = vm::reportExternalPlaybackProgress,
                 onBack = vm::exitPlayback
             )
 
@@ -217,6 +218,7 @@ fun ReelFinApp(
                     onCancelOrDeleteDownload = { id -> OfflineDownloadManager.cancelOrDeleteDownload(context, id) },
                     onBack = { vm.selectItem(null) },
                     onPlay = { itemToPlay, nextEp, fromStart -> vm.startPlayback(itemToPlay, nextEp, fromStart) },
+                    onExternalPlaybackProgress = vm::reportExternalPlaybackProgress,
                     onMetadataUpdated = { vm.onSmbMetadataUpdated(route.item) }
                 )
             }

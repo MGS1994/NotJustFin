@@ -938,6 +938,24 @@ fun PlaybackPreferencesDialog(
                     }
                 }
 
+                PrefSectionTitle("HDMI Audio Output")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf("Auto" to "auto", "Force HDMI" to "force", "PCM Only" to "pcm").forEach { (lbl, mode) ->
+                        PrefChoiceChip(lbl, prefs.audioPassthroughMode.equals(mode, ignoreCase = true), Modifier.weight(1f)) {
+                            onUpdate(prefs.copy(audioPassthroughMode = mode))
+                        }
+                    }
+                }
+
+                PrefSectionTitle("Dolby Vision Fallback (Profile 7/8)")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf("Auto" to "auto", "Force HDR10" to "hdr10", "Native DV" to "off").forEach { (lbl, mode) ->
+                        PrefChoiceChip(lbl, prefs.dolbyVisionFallbackMode.equals(mode, ignoreCase = true), Modifier.weight(1f)) {
+                            onUpdate(prefs.copy(dolbyVisionFallbackMode = mode))
+                        }
+                    }
+                }
+
                 PrefSectionTitle("Default Subtitle Size & Style")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     listOf("Small" to 0.8f, "Normal" to 1.0f, "Large" to 1.25f, "XL" to 1.5f).forEach { (lbl, scale) ->
@@ -960,6 +978,13 @@ fun PlaybackPreferencesDialog(
                         }
                     }
                 }
+
+                PrefToggleRow(
+                    title = "Preserve Embedded ASS/SSA Styles",
+                    subtitle = "Keep original colors and font styling on styled anime subtitles",
+                    checked = prefs.preserveEmbeddedAssStyles,
+                    onCheckedChange = { onUpdate(prefs.copy(preserveEmbeddedAssStyles = it)) }
+                )
             }
         },
         confirmButton = {

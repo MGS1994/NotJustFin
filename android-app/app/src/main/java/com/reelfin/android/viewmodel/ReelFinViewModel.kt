@@ -14,6 +14,7 @@ import com.reelfin.android.data.JellyfinItem
 import com.reelfin.android.data.MediaOrigin
 import com.reelfin.android.data.OfflineDownloadManager
 import com.reelfin.android.data.PlaybackPreferences
+import com.reelfin.android.data.PlaybackProgressPayload
 import com.reelfin.android.data.ServerSession
 import com.reelfin.android.data.SessionManager
 import com.reelfin.android.data.SmbShareConfig
@@ -27,6 +28,7 @@ import com.reelfin.android.smb.SmbCatalogDatabase
 import com.reelfin.android.smb.SmbLibraryScraper
 import com.reelfin.android.smb.SmbScrapeProgress
 import com.reelfin.android.tv.TvWatchNextManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -115,6 +117,8 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
     val uiState: StateFlow<ReelFinUiState> = _uiState.asStateFlow()
 
     private var refreshJob: Job? = null
+    private var scrapeJob: Job? = null
+    private var playbackJob: Job? = null
     private var hasAutoBackfilled = false
 
     init {
@@ -266,17 +270,25 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteSmbShare(share: SmbShareConfig) {
-        val updated = sessionManager.removeSmbShare(share.id)
-        smbDb.deleteByShare(share.id)
-        val folders = smbDb.getIndexedFolders()
-        _uiState.update { it.copy(smbShares = updated, indexedFolders = folders) }
-        refreshLibrary()
+        viewModelScope.launch {
+            val (updated, folders) = withContext(Dispatchers.IO) {
+                val sharesAfter = sessionManager.removeSmbShare(share.id)
+                smbDb.deleteByShare(share.id)
+                sharesAfter to smbDb.getIndexedFolders()
+            }
+            _uiState.update { it.copy(smbShares = updated, indexedFolders = folders) }
+            refreshLibrary()
+        }
     }
 
     fun removeIndexedFolder(folderId: String) {
-        smbDb.removeIndexedFolder(folderId)
-        val folders = smbDb.getIndexedFolders()
-        _uiState.update { it.copy(indexedFolders = folders) }
+        viewModelScope.launch {
+            val folders = withContext(Dispatchers.IO) {
+                smbDb.removeIndexedFolder(folderId)
+                smbDb.getIndexedFolders()
+            }
+            _uiState.update { it.copy(indexedFolders = folders) }
+        }
     }
 
     fun finishSmbSetup() {
@@ -290,9 +302,13 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
             folderPath = folderPath,
             mediaKind = mediaKind
         )
-        smbDb.upsertIndexedFolder(folder)
-        _uiState.update { it.copy(indexedFolders = smbDb.getIndexedFolders()) }
-        viewModelScope.launch {
+        scrapeJob?.cancel()
+        scrapeJob = viewModelScope.launch {
+            val initialFolders = withContext(Dispatchers.IO) {
+                smbDb.upsertIndexedFolder(folder)
+                smbDb.getIndexedFolders()
+            }
+            _uiState.update { it.copy(indexedFolders = initialFolders) }
             SmbLibraryScraper.scrapeIndexedFolder(
                 context = getApplication(),
                 share = share,
@@ -300,15 +316,17 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
                 db = smbDb,
                 onProgress = { prog -> _uiState.update { it.copy(scrapeProgress = prog) } }
             )
-            _uiState.update { it.copy(indexedFolders = smbDb.getIndexedFolders()) }
+            val updatedFolders = withContext(Dispatchers.IO) { smbDb.getIndexedFolders() }
+            _uiState.update { it.copy(indexedFolders = updatedFolders) }
             refreshLibrary()
         }
     }
 
     fun triggerRescanAllSmb() {
         val currentShares = _uiState.value.smbShares.associateBy { it.id }
-        val folders = smbDb.getIndexedFolders()
-        viewModelScope.launch {
+        scrapeJob?.cancel()
+        scrapeJob = viewModelScope.launch {
+            val folders = withContext(Dispatchers.IO) { smbDb.getIndexedFolders() }
             if (folders.isNotEmpty()) {
                 for (folder in folders) {
                     val share = currentShares[folder.shareId] ?: continue
@@ -320,7 +338,8 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
                         onProgress = { prog -> _uiState.update { it.copy(scrapeProgress = prog) } }
                     )
                 }
-                _uiState.update { it.copy(indexedFolders = smbDb.getIndexedFolders()) }
+                val updatedFolders = withContext(Dispatchers.IO) { smbDb.getIndexedFolders() }
+                _uiState.update { it.copy(indexedFolders = updatedFolders) }
             } else {
                 SmbLibraryScraper.backfillMissingMetadata(
                     db = smbDb,
@@ -377,20 +396,28 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
                                 .map { UnifiedMediaMapper.fromJellyfin(activeSession, it) }
                         }
                         val nextUpDeferred = async(Dispatchers.IO) {
-                            runCatching {
+                            try {
                                 service.getNextUpItems(auth, activeSession.userId).items
                                     .map { UnifiedMediaMapper.fromJellyfin(activeSession, it) }
-                            }.getOrDefault(emptyList())
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
                         }
                         val libraryDeferred = async(Dispatchers.IO) {
                             service.getLibraryItems(auth, activeSession.userId).items
                                 .map { UnifiedMediaMapper.fromJellyfin(activeSession, it) }
                         }
                         val collectionsDeferred = async(Dispatchers.IO) {
-                            runCatching {
+                            try {
                                 service.getCollections(auth, activeSession.userId).items
                                     .map { UnifiedMediaMapper.fromJellyfin(activeSession, it) }
-                            }.getOrDefault(emptyList())
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
                         }
 
                         combinedResume.addAll(0, resumeDeferred.await())
@@ -399,6 +426,7 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
                         combinedCollections.addAll(collectionsDeferred.await())
                     }
                 }.onFailure { err ->
+                    if (err is CancellationException) throw err
                     jellyfinFailed = true
                     if (!wantsSmb || combinedLibrary.isEmpty()) {
                         errorText = err.message ?: "Could not reach ${activeSession.serverName}"
@@ -456,7 +484,8 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
     ) {
         val activeSession = _uiState.value.session
         val shares = _uiState.value.smbShares
-        viewModelScope.launch {
+        playbackJob?.cancel()
+        playbackJob = viewModelScope.launch {
             runCatching {
                 if (target.origin == MediaOrigin.OFFLINE || !target.localFilePath.isNullOrBlank()) {
                     _uiState.update { it.copy(activePlayback = ActivePlayback(target, explicitNext, startFromBeginning)) }
@@ -631,6 +660,45 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
                         state.copy(selectedItem = refreshedDetail)
                     } else state
                 }
+            }
+        }
+    }
+
+    fun reportExternalPlaybackProgress(item: UnifiedMediaItem, positionMs: Long) {
+        if (positionMs <= 0L) return
+        val session = _uiState.value.session
+        val posSec = (positionMs / 1000L).coerceAtLeast(0L)
+        val durSec = item.runtimeSeconds.coerceAtLeast(posSec)
+        val durMs = (item.runtimeSeconds * 1000L).coerceAtLeast(positionMs)
+        val completed = durSec > 60L && posSec.toDouble() / durSec.toDouble() >= 0.90
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                when {
+                    item.origin == MediaOrigin.SMB || item.id.startsWith("smb:") -> {
+                        val rawId = item.id.removePrefix("smb:")
+                        smbDb.updatePlaybackProgress(rawId, positionMs, durMs, true)
+                    }
+                    session != null -> {
+                        val jfId = item.jellyfinItem?.id ?: item.id
+                        val service = JellyfinClient.createService(session.serverUrl)
+                        val auth = JellyfinClient.authHeader(session.deviceId, session.accessToken)
+                        service.reportPlaybackStopped(
+                            auth,
+                            PlaybackProgressPayload(
+                                itemId = jfId,
+                                mediaSourceId = item.jellyfinItem?.primaryMediaSource?.id ?: jfId,
+                                positionTicks = posSec * 10_000_000L,
+                                isPaused = true
+                            )
+                        )
+                        if (completed) {
+                            service.markPlayed(auth, session.userId, jfId)
+                        }
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) {
+                refreshLibrary()
             }
         }
     }
