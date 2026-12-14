@@ -3,6 +3,7 @@ package com.reelfin.android.player
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -65,7 +66,7 @@ class MpvPlayerController(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val logLock = Any()
-    private val recentErrorLogs = ArrayDeque<String>(8)
+    private val recentErrorLogs = ArrayDeque<String>(12)
 
     @Volatile
     private var state = MpvPlaybackState()
@@ -185,6 +186,7 @@ class MpvPlayerController(
         MPVLib.setOptionString("vd-lavc-threads", "0")
         MPVLib.setOptionString("vd-lavc-fast", "yes")
         MPVLib.setOptionString("ao", "audiotrack,opensles")
+        MPVLib.setOptionString("volume-max", "200")
 
         // Real-time GPU HDR / Dolby Vision tone-mapping configuration
         val shouldToneMapToSdr = forceToneMapping || !displayCaps.supportsAnyHdr
@@ -200,7 +202,9 @@ class MpvPlayerController(
             MPVLib.setOptionString("target-colorspace-hint", "yes")
         }
 
-        // Streaming & SMB/HTTP demuxer resilience
+        // Streaming & SMB/HTTP demuxer resilience (disable ytdl & lua hooks on Android)
+        MPVLib.setOptionString("ytdl", "no")
+        MPVLib.setOptionString("load-scripts", "no")
         MPVLib.setOptionString("cache", "yes")
         MPVLib.setOptionString("cache-pause-initial", "yes")
         MPVLib.setOptionString("demuxer-max-bytes", "64MiB")
@@ -215,7 +219,6 @@ class MpvPlayerController(
 
         // Subtitles & ASS/SSA support (libass)
         MPVLib.setOptionString("sub-auto", "no")
-        MPVLib.setOptionString("sub-font-provider", "none")
         MPVLib.setOptionString("sub-scale-by-window", "yes")
         MPVLib.setOptionString("embeddedfonts", "yes")
         MPVLib.setOptionString("sub-ass-vsfilter-aspect-compat", "yes")
@@ -320,14 +323,14 @@ class MpvPlayerController(
     }
 
     private fun applyHeadersLocked(headers: Map<String, String>) {
-        if (headers.isEmpty()) {
+        val formatted = formatMpvHttpHeaderFields(headers)
+        if (formatted.isEmpty()) {
             if (hadCustomHeaders) {
                 runCatching { MPVLib.setPropertyString("http-header-fields", "") }
                 hadCustomHeaders = false
             }
             return
         }
-        val formatted = headers.entries.joinToString(",") { (k, v) -> "$k: $v" }
         runCatching { MPVLib.setPropertyString("http-header-fields", formatted) }
         hadCustomHeaders = true
     }
@@ -452,15 +455,10 @@ class MpvPlayerController(
                 if (prefs.preserveEmbeddedAssStyles) "no" else "force"
             )
         }
-        // Dialogue boost via mpv gain (100% baseline + up to +12 dB)
+        // Dialogue boost via MPV native software volume (100%..200%, avoids lavfi since FFmpeg disables filters)
         val gainDb = prefs.audioBoostDb.coerceIn(0, 12)
-        runCatching {
-            if (gainDb > 0) {
-                MPVLib.setPropertyString("af", "lavfi=[volume=${gainDb}dB]")
-            } else {
-                MPVLib.setPropertyString("af", "")
-            }
-        }
+        val targetVolume = (100.0 + gainDb * 8.33).coerceIn(100.0, 200.0)
+        runCatching { MPVLib.setPropertyDouble("volume", targetVolume) }
         if (prefs.preferredAudioLanguage != "auto") {
             runCatching { MPVLib.setPropertyString("alang", prefs.preferredAudioLanguage) }
         }
@@ -602,8 +600,9 @@ class MpvPlayerController(
             val cleaned = text.trim().replace(Regex("\\s+"), " ")
             if (cleaned.isNotBlank()) {
                 val entry = "[$prefix] $cleaned".take(160)
+                runCatching { Log.w("ReelFinMPV", entry) }
                 synchronized(logLock) {
-                    if (recentErrorLogs.size >= 8) {
+                    if (recentErrorLogs.size >= 12) {
                         recentErrorLogs.removeFirst()
                     }
                     recentErrorLogs.addLast(entry)
@@ -619,17 +618,21 @@ class MpvPlayerController(
         } else {
             null
         }
-        val mpvLog = synchronized(logLock) {
-            recentErrorLogs.lastOrNull { line ->
-                !line.contains("fontconfig", ignoreCase = true) &&
+        val mpvLines = synchronized(logLock) {
+            val actionable = recentErrorLogs.filter { line ->
+                !line.contains("ytdl_hook", ignoreCase = true) &&
+                    !line.contains("youtube-dl", ignoreCase = true) &&
+                    !line.contains("fontconfig", ignoreCase = true) &&
                     !line.contains("sub-font", ignoreCase = true)
-            } ?: recentErrorLogs.lastOrNull()
+            }
+            val chosen = if (actionable.isNotEmpty()) actionable else recentErrorLogs.toList()
+            chosen.distinct().takeLast(2)
         }
-        return listOfNotNull(
-            "Engine: Built-in MPV",
-            proxyErr?.takeIf { it.isNotBlank() },
-            mpvLog?.takeIf { it.isNotBlank() }
-        ).joinToString(" · ").take(220)
+        return buildList {
+            add("Engine: Built-in MPV")
+            if (!proxyErr.isNullOrBlank()) add(proxyErr)
+            addAll(mpvLines)
+        }.joinToString(" · ").take(260)
     }
 
     // --- MPVLib.EventObserver (invoked on libmpv native event thread) ---
@@ -920,6 +923,26 @@ class MpvPlayerController(
 
         @Volatile
         private var activeInstance: MpvPlayerController? = null
+
+        /**
+         * Formats HTTP headers safely for mpv's comma-delimited `http-header-fields` list.
+         * Strips headers containing commas or CR/LF (e.g., Jellyfin's `Authorization: MediaBrowser ...`
+         * header) that mpv would otherwise split into malformed HTTP header lines; Jellyfin endpoints
+         * authenticate cleanly via `X-Emby-Token` and the URL's `api_key` parameter.
+         */
+        internal fun formatMpvHttpHeaderFields(headers: Map<String, String>): String {
+            if (headers.isEmpty()) return ""
+            return headers.entries
+                .mapNotNull { (rawKey, rawVal) ->
+                    val k = rawKey.trim()
+                    val v = rawVal.trim()
+                    if (k.isBlank() || v.isBlank()) return@mapNotNull null
+                    if (k.contains(',') || k.contains('\r') || k.contains('\n')) return@mapNotNull null
+                    if (v.contains(',') || v.contains('\r') || v.contains('\n')) return@mapNotNull null
+                    "$k: $v"
+                }
+                .joinToString(",")
+        }
 
         private fun channelLabelForCount(count: Int): String = when (count) {
             8 -> "7.1"

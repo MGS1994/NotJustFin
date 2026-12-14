@@ -195,6 +195,28 @@ class UniversalPlaybackEngineTest {
     }
 
     @Test
+    fun mpvHttpHeaderFormatterStripsCommaContainingAuthHeadersAndKeepsToken() {
+        val jellyfinHeaders = linkedMapOf(
+            "Authorization" to """MediaBrowser Client="ReelFin", Device="Android", DeviceId="abc", Version="1.0", Token="tok123"""",
+            "X-Emby-Token" to "tok123"
+        )
+        assertEquals(
+            "X-Emby-Token: tok123",
+            MpvPlayerController.formatMpvHttpHeaderFields(jellyfinHeaders)
+        )
+        assertEquals("", MpvPlayerController.formatMpvHttpHeaderFields(emptyMap()))
+        assertEquals(
+            "X-Safe: ok",
+            MpvPlayerController.formatMpvHttpHeaderFields(
+                linkedMapOf(
+                    "X-Bad" to "line1\r\nInjected: yes",
+                    "X-Safe" to "ok"
+                )
+            )
+        )
+    }
+
+    @Test
     fun cinemaFormatBadgeResolvesHdrDolbyVisionAndImmersiveAudioCombinations() {
         val dvAtmos = CinemaFormatBadgeResolver.resolve(
             hdrTag = "Dolby Vision",

@@ -268,7 +268,8 @@ internal object SmbLoopbackProxyEngine {
         if (current != null && !current.isClosed) {
             return current.localPort
         }
-        val socket = ServerSocket(0, 16, InetAddress.getLoopbackAddress())
+        val ipv4Loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        val socket = ServerSocket(0, 16, ipv4Loopback)
         serverSocket = socket
 
         if (acceptExecutor.isShutdown) {
