@@ -46,7 +46,8 @@ data class MpvPlaybackState(
     val audioTracks: List<MpvTrackOption> = emptyList(),
     val subtitleTracks: List<MpvTrackOption> = emptyList(),
     val telemetry: MpvTelemetrySnapshot = MpvTelemetrySnapshot(),
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val errorDetail: String? = null
 )
 
 /**
@@ -59,10 +60,12 @@ class MpvPlayerController(
     private val displayCaps: DisplayDynamicRangeCaps,
     private val forceToneMapping: Boolean,
     private val onStateChanged: (MpvPlaybackState) -> Unit
-) : MPVLib.EventObserver, SurfaceHolder.Callback {
+) : MPVLib.EventObserver, MPVLib.LogObserver, SurfaceHolder.Callback {
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val logLock = Any()
+    private val recentErrorLogs = ArrayDeque<String>(8)
 
     @Volatile
     private var state = MpvPlaybackState()
@@ -77,7 +80,7 @@ class MpvPlayerController(
     private var surfaceAttached = false
 
     @Volatile
-    private var activeVo = "gpu-next"
+    private var activeVo = "gpu-next,gpu"
 
     @Volatile
     private var pendingMediaUrl: String? = null
@@ -107,6 +110,18 @@ class MpvPlayerController(
     private var pendingSeekApplied = false
 
     @Volatile
+    private var pendingLoadQueued = false
+
+    @Volatile
+    private var loadCommandIssued = false
+
+    @Volatile
+    private var pendingSkipEndFiles = 0
+
+    @Volatile
+    private var hadCustomHeaders = false
+
+    @Volatile
     private var fileLoaded = false
 
     @Volatile
@@ -134,19 +149,22 @@ class MpvPlayerController(
                 configureBaseOptionsLocked()
                 MPVLib.init()
                 MPVLib.addObserver(this)
+                MPVLib.addLogObserver(this)
                 observeCorePropertiesLocked()
 
                 initialized = true
                 destroyed = false
                 activeInstance = this
-                updateState { it.copy(isInitialized = true, errorMessage = null) }
+                updateState { it.copy(isInitialized = true, errorMessage = null, errorDetail = null) }
                 true
             }.onFailure { err ->
+                val detail = "${err.javaClass.simpleName}: ${err.message ?: "init error"}"
                 updateState {
                     it.copy(
                         isInitialized = false,
                         isBuffering = false,
-                        errorMessage = "Built-in MPV initialization failed: ${err.message ?: err.javaClass.simpleName}"
+                        errorMessage = "Built-in MPV initialization failed: ${err.message ?: err.javaClass.simpleName}",
+                        errorDetail = "Engine: Built-in MPV · $detail"
                     )
                 }
             }.getOrDefault(false)
@@ -155,9 +173,10 @@ class MpvPlayerController(
 
     private fun configureBaseOptionsLocked() {
         val cacheDir = File(appContext.cacheDir, "mpv_shaders").apply { mkdirs() }
-        // Video output & hardware acceleration with automatic software fallback
-        activeVo = "gpu-next"
-        MPVLib.setOptionString("vo", "null") // Switched to gpu-next once SurfaceView is ready
+        // Video output & hardware acceleration with automatic gpu-next -> gpu + software fallback
+        activeVo = "gpu-next,gpu"
+        MPVLib.setOptionString("vo", "null") // Switched to gpu-next,gpu once SurfaceView is ready
+        MPVLib.setOptionString("force-window", "no")
         MPVLib.setOptionString("gpu-context", "android")
         MPVLib.setOptionString("opengl-es", "yes")
         MPVLib.setOptionString("gpu-shader-cache-dir", cacheDir.absolutePath)
@@ -186,12 +205,13 @@ class MpvPlayerController(
         MPVLib.setOptionString("cache-pause-initial", "yes")
         MPVLib.setOptionString("demuxer-max-bytes", "64MiB")
         MPVLib.setOptionString("demuxer-max-back-bytes", "24MiB")
-        MPVLib.setOptionString("network-timeout", "25")
+        MPVLib.setOptionString("network-timeout", "30")
         MPVLib.setOptionString("tls-verify", "no")
         MPVLib.setOptionString("user-agent", "ReelFin-Android")
         MPVLib.setOptionString("keep-open", "always")
         MPVLib.setOptionString("save-position-on-quit", "no")
         MPVLib.setOptionString("osd-level", "0")
+        MPVLib.setOptionString("msg-level", "all=warn")
 
         // Subtitles & ASS/SSA support (libass)
         MPVLib.setOptionString("sub-auto", "no")
@@ -235,6 +255,7 @@ class MpvPlayerController(
         pendingSeekApplied = false
         fileLoaded = false
         reachedEof = false
+        synchronized(logLock) { recentErrorLogs.clear() }
 
         synchronized(mpvLock) {
             if (!initialized && !destroyed) {
@@ -246,6 +267,7 @@ class MpvPlayerController(
                     isBuffering = true,
                     isEnded = false,
                     errorMessage = null,
+                    errorDetail = null,
                     positionMs = pendingStartPosMs
                 )
             }
@@ -254,24 +276,60 @@ class MpvPlayerController(
             applySpeedLocked(speed)
             applySubtitleDelayLocked(subtitleDelayMs)
             applyHeadersLocked(headers)
-            if (pendingStartPosMs > 2_000L) {
-                val startSec = String.format(Locale.US, "%.2f", pendingStartPosMs / 1000.0)
-                runCatching { MPVLib.setOptionString("start", startSec) }
-            } else {
-                runCatching { MPVLib.setOptionString("start", "none") }
+
+            // Attach an already-valid SurfaceView immediately if callback hasn't run yet
+            if (!surfaceAttached) {
+                val existingSurface = currentSurfaceView?.holder?.surface
+                if (existingSurface != null && existingSurface.isValid) {
+                    attachSurfaceLocked(existingSurface)
+                }
             }
-            runCatching { MPVLib.setPropertyBoolean("pause", false) }
-            runCatching { MPVLib.command(arrayOf("loadfile", url, "replace")) }
+
+            if (surfaceAttached) {
+                pendingLoadQueued = false
+                issueLoadFileLocked()
+            } else {
+                // Defer loadfile until surfaceCreated() binds EGL/VO so libmpv never reconfigures VO mid-open
+                pendingLoadQueued = true
+                mainHandler.postDelayed({
+                    synchronized(mpvLock) {
+                        if (!destroyed && initialized && pendingLoadQueued && !pendingMediaUrl.isNullOrBlank()) {
+                            pendingLoadQueued = false
+                            issueLoadFileLocked()
+                        }
+                    }
+                }, 1_200L)
+            }
         }
+    }
+
+    private fun issueLoadFileLocked() {
+        val url = pendingMediaUrl ?: return
+        if (pendingStartPosMs > 2_000L) {
+            val startSec = String.format(Locale.US, "%.2f", pendingStartPosMs / 1000.0)
+            runCatching { MPVLib.setPropertyString("start", startSec) }
+        } else {
+            runCatching { MPVLib.setPropertyString("start", "none") }
+        }
+        if (loadCommandIssued && !fileLoaded) {
+            pendingSkipEndFiles++
+        }
+        loadCommandIssued = true
+        runCatching { MPVLib.setPropertyBoolean("pause", false) }
+        runCatching { MPVLib.command(arrayOf("loadfile", url, "replace")) }
     }
 
     private fun applyHeadersLocked(headers: Map<String, String>) {
         if (headers.isEmpty()) {
-            runCatching { MPVLib.setOptionString("http-header-fields", "") }
+            if (hadCustomHeaders) {
+                runCatching { MPVLib.setPropertyString("http-header-fields", "") }
+                hadCustomHeaders = false
+            }
             return
         }
         val formatted = headers.entries.joinToString(",") { (k, v) -> "$k: $v" }
-        runCatching { MPVLib.setOptionString("http-header-fields", formatted) }
+        runCatching { MPVLib.setPropertyString("http-header-fields", formatted) }
+        hadCustomHeaders = true
     }
 
     fun play() {
@@ -404,10 +462,10 @@ class MpvPlayerController(
             }
         }
         if (prefs.preferredAudioLanguage != "auto") {
-            runCatching { MPVLib.setOptionString("alang", prefs.preferredAudioLanguage) }
+            runCatching { MPVLib.setPropertyString("alang", prefs.preferredAudioLanguage) }
         }
         if (prefs.preferredSubtitleLanguage != "off") {
-            runCatching { MPVLib.setOptionString("slang", prefs.preferredSubtitleLanguage) }
+            runCatching { MPVLib.setPropertyString("slang", prefs.preferredSubtitleLanguage) }
         }
     }
 
@@ -458,10 +516,13 @@ class MpvPlayerController(
     private fun releaseInternalLocked() {
         if (destroyed) return
         destroyed = true
+        pendingLoadQueued = false
+        mainHandler.removeCallbacksAndMessages(null)
         runCatching { currentSurfaceView?.holder?.removeCallback(this) }
         currentSurfaceView = null
         if (initialized) {
             runCatching { MPVLib.removeObserver(this) }
+            runCatching { MPVLib.removeLogObserver(this) }
             if (surfaceAttached) {
                 runCatching { MPVLib.setPropertyString("vo", "null") }
                 runCatching { MPVLib.detachSurface() }
@@ -521,13 +582,54 @@ class MpvPlayerController(
             MPVLib.setPropertyString("vo", activeVo)
             surfaceAttached = true
         }.onFailure {
-            // Fallback to classic OpenGL ES `gpu` backend if `gpu-next` fails on older GPUs
             activeVo = "gpu"
             runCatching {
                 MPVLib.setPropertyString("vo", "gpu")
                 surfaceAttached = true
             }
         }
+        if (surfaceAttached && pendingLoadQueued && !pendingMediaUrl.isNullOrBlank()) {
+            pendingLoadQueued = false
+            issueLoadFileLocked()
+        }
+    }
+
+    // --- MPVLib.LogObserver ---
+
+    override fun logMessage(prefix: String, level: Int, text: String) {
+        if (destroyed) return
+        if (level > MPVLib.MPV_LOG_LEVEL_NONE && level <= MPVLib.MPV_LOG_LEVEL_WARN) {
+            val cleaned = text.trim().replace(Regex("\\s+"), " ")
+            if (cleaned.isNotBlank()) {
+                val entry = "[$prefix] $cleaned".take(160)
+                synchronized(logLock) {
+                    if (recentErrorLogs.size >= 8) {
+                        recentErrorLogs.removeFirst()
+                    }
+                    recentErrorLogs.addLast(entry)
+                }
+            }
+        }
+    }
+
+    private fun buildErrorDiagnosticDetail(): String {
+        val url = pendingMediaUrl.orEmpty()
+        val proxyErr = if (url.startsWith("http://127.0.0.1:")) {
+            SmbProxyForegroundService.lastProxyError()
+        } else {
+            null
+        }
+        val mpvLog = synchronized(logLock) {
+            recentErrorLogs.lastOrNull { line ->
+                !line.contains("fontconfig", ignoreCase = true) &&
+                    !line.contains("sub-font", ignoreCase = true)
+            } ?: recentErrorLogs.lastOrNull()
+        }
+        return listOfNotNull(
+            "Engine: Built-in MPV",
+            proxyErr?.takeIf { it.isNotBlank() },
+            mpvLog?.takeIf { it.isNotBlank() }
+        ).joinToString(" · ").take(220)
     }
 
     // --- MPVLib.EventObserver (invoked on libmpv native event thread) ---
@@ -667,12 +769,19 @@ class MpvPlayerController(
             }
 
             MPVLib.MPV_EVENT_END_FILE -> {
-                if (!fileLoaded && pendingMediaUrl != null) {
+                if (pendingSkipEndFiles > 0) {
+                    pendingSkipEndFiles--
+                    return
+                }
+                if (loadCommandIssued && !pendingLoadQueued && !fileLoaded && pendingMediaUrl != null) {
+                    loadCommandIssued = false
+                    val diagDetail = buildErrorDiagnosticDetail()
                     updateState {
                         it.copy(
                             isBuffering = false,
                             isPlaying = false,
-                            errorMessage = "Built-in MPV could not open this media stream."
+                            errorMessage = "Built-in MPV could not open this media stream.",
+                            errorDetail = diagDetail
                         )
                     }
                 }

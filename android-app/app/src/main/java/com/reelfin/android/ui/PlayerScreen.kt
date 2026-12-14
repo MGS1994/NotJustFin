@@ -642,12 +642,15 @@ fun PlayerScreen(
 
         val okHttpFactory = OkHttpDataSource.Factory(streamingOkHttp)
             .setUserAgent("ReelFin-Android")
+        @Suppress("DEPRECATION")
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
+            .experimentalSetTextTrackTranscodingEnabled(false)
+        @Suppress("DEPRECATION")
         val mediaSourceFactory = DefaultMediaSourceFactory(
             DefaultDataSource.Factory(context, okHttpFactory),
             extractorsFactory
-        )
+        ).experimentalParseSubtitlesDuringExtraction(false)
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -1118,7 +1121,7 @@ fun PlayerScreen(
         }
         if (!mpvState.errorMessage.isNullOrBlank()) {
             playerError = mpvState.errorMessage
-            playerErrorDetail = "Engine: Built-in MPV"
+            playerErrorDetail = mpvState.errorDetail?.takeIf { it.isNotBlank() } ?: "Engine: Built-in MPV"
         }
 
         val mt = mpvState.telemetry
@@ -1285,8 +1288,10 @@ fun PlayerScreen(
             smbExternalSubs = cachedSubs
 
             val virtualUri = buildSmbVirtualUri(share.host, relPath)
+            @Suppress("DEPRECATION")
             val smbExtractorsFactory = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
+                .experimentalSetTextTrackTranscodingEnabled(false)
 
             val finalSource: MediaSource = if (cachedSubs.isNotEmpty()) {
                 val subConfigs = cachedSubs.mapIndexed { idx, sub ->
@@ -1301,10 +1306,13 @@ fun PlayerScreen(
                     .setUri(virtualUri)
                     .setSubtitleConfigurations(subConfigs)
                     .build()
+                @Suppress("DEPRECATION")
                 DefaultMediaSourceFactory(
                     DataSource.Factory { SmbAndLocalFileDataSource(share, relPath) },
                     smbExtractorsFactory
-                ).createMediaSource(mediaItemWithSubs)
+                )
+                    .experimentalParseSubtitlesDuringExtraction(false)
+                    .createMediaSource(mediaItemWithSubs)
             } else {
                 val videoItem = MediaItem.Builder()
                     .setUri(virtualUri)
@@ -1807,11 +1815,12 @@ fun PlayerScreen(
                     return
                 }
 
-                // Smart Auto seamless handoff to Built-in MPV on unsupported codecs, containers, or decoders
+                // Smart Auto seamless handoff to Built-in MPV on unsupported codecs, containers, or extractor crashes
                 if (PlayerEngineRouter.shouldAutoFallbackOnExoError(
                         enginePreference = latestPlaybackPreferences.playerEngineMode,
                         errorCode = error.errorCode,
-                        alreadyTriedMpv = latestMpvFallbackTriggered
+                        alreadyTriedMpv = latestMpvFallbackTriggered,
+                        cause = error
                     )
                 ) {
                     switchToBuiltInMpv("Universal codec fallback")
@@ -2616,7 +2625,14 @@ fun PlayerScreen(
                     directEndpointStage = 0
                     playerError = null
                     playerErrorDetail = null
+                    if (isUsingMpv) {
+                        mpvFallbackTriggered = false
+                        if (playbackPreferences.playerEngineMode.equals("mpv", ignoreCase = true)) {
+                            onUpdatePreferences(playbackPreferences.copy(playerEngineMode = "auto"))
+                        }
+                    }
                     preferExtensionDecoders = true
+                    retryCounter++
                 },
                 onSwitchHls720 = {
                     autoRetryCount = 0

@@ -146,6 +146,8 @@ class SmbProxyForegroundService : Service() {
         /**
          * Registers an authenticated SMB file on the loopback HTTP/1.1 Range server for ReelFin's
          * embedded libmpv player without showing an external-player notification.
+         * Uses a clean ASCII filename segment (`stream.<ext>`) to avoid URL/special-character
+         * parsing quirks in native FFmpeg/libmpv HTTP clients.
          */
         fun registerInAppStream(
             share: SmbShareConfig,
@@ -154,9 +156,12 @@ class SmbProxyForegroundService : Service() {
             return SmbLoopbackProxyEngine.registerTarget(
                 share = share,
                 relativePath = relativePath,
+                useCleanAsciiSegment = true,
                 onIdleShutdown = { SmbLoopbackProxyEngine.stopServer() }
             )
         }
+
+        fun lastProxyError(): String? = SmbLoopbackProxyEngine.lastErrorSummary()
 
         fun stopProxy(context: Context) {
             SmbLoopbackProxyEngine.stopServer()
@@ -184,6 +189,7 @@ internal object SmbLoopbackProxyEngine {
     private val lock = Any()
     private val random = SecureRandom()
     private val activeTargetRef = AtomicReference<ActiveTarget?>(null)
+    private val lastErrorRef = AtomicReference<String?>(null)
     private val lastActivityMs = AtomicLong(System.currentTimeMillis())
     private val activeRequests = AtomicInteger(0)
 
@@ -202,9 +208,18 @@ internal object SmbLoopbackProxyEngine {
     @Volatile
     private var idleShutdownCallback: (() -> Unit)? = null
 
+    fun lastErrorSummary(): String? = lastErrorRef.get()
+
+    internal fun buildCleanAsciiStreamSegment(fileName: String): String {
+        val rawExt = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+        val safeExt = rawExt.filter { it in 'a'..'z' || it in '0'..'9' }.take(8).ifBlank { "mkv" }
+        return "stream.$safeExt"
+    }
+
     fun registerTarget(
         share: SmbShareConfig,
         relativePath: String,
+        useCleanAsciiSegment: Boolean = false,
         onIdleShutdown: () -> Unit
     ): String {
         val safePath = SmbClientManager.sanitizeRelativePath(relativePath)
@@ -216,6 +231,7 @@ internal object SmbLoopbackProxyEngine {
 
         val port = synchronized(lock) {
             idleShutdownCallback = onIdleShutdown
+            lastErrorRef.set(null)
             activeTargetRef.set(
                 ActiveTarget(
                     tokenBytes = tokenHex.toByteArray(Charsets.UTF_8),
@@ -229,8 +245,12 @@ internal object SmbLoopbackProxyEngine {
             ensureServerRunningLocked()
         }
 
-        val encodedFileName = Uri.encode(fileName)
-        return "http://127.0.0.1:$port/$tokenHex/$encodedFileName"
+        val pathSegment = if (useCleanAsciiSegment) {
+            buildCleanAsciiStreamSegment(fileName)
+        } else {
+            Uri.encode(fileName)
+        }
+        return "http://127.0.0.1:$port/$tokenHex/$pathSegment"
     }
 
     fun stopServer() {
@@ -295,7 +315,7 @@ internal object SmbLoopbackProxyEngine {
         activeRequests.incrementAndGet()
         lastActivityMs.set(System.currentTimeMillis())
         try {
-            socket.soTimeout = 30_000
+            socket.soTimeout = 45_000
             socket.tcpNoDelay = true
             val input = BufferedInputStream(socket.getInputStream())
             val output = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
@@ -339,7 +359,15 @@ internal object SmbLoopbackProxyEngine {
                 return
             }
 
-            val opened = SmbClientManager.openPooledFile(target.share, target.relativePath)
+            val opened = try {
+                openWithRetry(target.share, target.relativePath)
+            } catch (err: Throwable) {
+                val msg = "${err.javaClass.simpleName}: ${err.message ?: "SMB open failed"}".take(160)
+                lastErrorRef.set("SMB proxy open failed ($msg)")
+                writeStatusOnly(output, "503 Service Unavailable")
+                return
+            }
+
             try {
                 val fileSize = opened.fileSize
                 val rangeHeader = headers["range"]
@@ -354,7 +382,7 @@ internal object SmbLoopbackProxyEngine {
                     output.write(headerStr.toByteArray(Charsets.US_ASCII))
                     output.flush()
                     if (method == "GET") {
-                        streamRange(opened.file, 0L, Long.MAX_VALUE, opened.maxReadSize, output)
+                        streamRange(target, opened, 0L, Long.MAX_VALUE, output)
                     }
                     return
                 }
@@ -390,13 +418,22 @@ internal object SmbLoopbackProxyEngine {
                 output.flush()
 
                 if (method == "GET" && contentLength > 0L) {
-                    streamRange(opened.file, start, contentLength, opened.maxReadSize, output)
+                    streamRange(target, opened, start, contentLength, output)
                 }
             } finally {
                 runCatching { opened.file.close() }
             }
-        } catch (_: Throwable) {
-            // Client closed connection mid-seek or network interrupted — normal for external video players
+        } catch (err: Throwable) {
+            // Ignore expected client socket disconnects mid-seek; record unexpected non-socket failures
+            if (err !is SocketException) {
+                val msg = err.message.orEmpty()
+                if (!msg.contains("Broken pipe", ignoreCase = true) &&
+                    !msg.contains("Connection reset", ignoreCase = true) &&
+                    !msg.contains("Socket closed", ignoreCase = true)
+                ) {
+                    lastErrorRef.set("SMB proxy stream error (${err.javaClass.simpleName}: $msg)".take(160))
+                }
+            }
         } finally {
             lastActivityMs.set(System.currentTimeMillis())
             activeRequests.decrementAndGet()
@@ -404,29 +441,76 @@ internal object SmbLoopbackProxyEngine {
         }
     }
 
+    private fun openWithRetry(
+        share: com.reelfin.android.data.SmbShareConfig,
+        relativePath: String
+    ): SmbClientManager.OpenedPooledSmbFile {
+        var lastErr: Throwable? = null
+        for (attempt in 0..1) {
+            try {
+                if (attempt > 0) {
+                    SmbClientManager.invalidatePooledShare(share)
+                    runCatching { Thread.sleep(150L) }
+                }
+                return SmbClientManager.openPooledFile(share, relativePath)
+            } catch (err: Throwable) {
+                lastErr = err
+            }
+        }
+        throw lastErr ?: IOException("Unable to open SMB stream.")
+    }
+
     private fun streamRange(
-        smbFile: com.hierynomus.smbj.share.File,
+        target: ActiveTarget,
+        initialOpened: SmbClientManager.OpenedPooledSmbFile,
         startOffset: Long,
         totalBytes: Long,
-        maxReadSize: Int,
         output: BufferedOutputStream
     ) {
-        val chunkSize = maxReadSize.coerceIn(64 * 1024, CHUNK_SIZE)
+        var currentFile = initialOpened.file
+        val chunkSize = initialOpened.maxReadSize.coerceIn(64 * 1024, CHUNK_SIZE)
         val buffer = ByteArray(chunkSize)
         var offset = startOffset
         var remaining = totalBytes
-        while (remaining > 0L) {
-            val toRead = min(remaining, buffer.size.toLong()).toInt()
-            val read = smbFile.read(buffer, offset, 0, toRead)
-            if (read <= 0) break
-            output.write(buffer, 0, read)
-            offset += read
-            if (remaining != Long.MAX_VALUE) {
-                remaining -= read
+        try {
+            while (remaining > 0L) {
+                val toRead = min(remaining, buffer.size.toLong()).toInt()
+                var read = -1
+                var readErr: Throwable? = null
+                for (attempt in 0..2) {
+                    try {
+                        read = currentFile.read(buffer, offset, 0, toRead)
+                        readErr = null
+                        break
+                    } catch (err: Throwable) {
+                        readErr = err
+                        if (attempt < 2) {
+                            runCatching { currentFile.close() }
+                            runCatching { Thread.sleep(180L * (attempt + 1)) }
+                            val reopened = openWithRetry(target.share, target.relativePath)
+                            currentFile = reopened.file
+                        }
+                    }
+                }
+                if (readErr != null) {
+                    lastErrorRef.set("SMB proxy read error at $offset (${readErr.javaClass.simpleName}: ${readErr.message})".take(160))
+                    throw readErr
+                }
+                if (read <= 0) break
+                output.write(buffer, 0, read)
+                lastErrorRef.set(null)
+                offset += read
+                if (remaining != Long.MAX_VALUE) {
+                    remaining -= read
+                }
+                lastActivityMs.set(System.currentTimeMillis())
             }
-            lastActivityMs.set(System.currentTimeMillis())
+            output.flush()
+        } finally {
+            if (currentFile !== initialOpened.file) {
+                runCatching { currentFile.close() }
+            }
         }
-        output.flush()
     }
 
     private fun parseByteRange(rangeHeader: String?, fileSize: Long): Pair<Long, Long>? {

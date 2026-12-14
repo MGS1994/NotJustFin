@@ -156,6 +156,42 @@ class UniversalPlaybackEngineTest {
                 alreadyTriedMpv = false
             )
         )
+        // Media3 MKV/SSA extractor crash wrapped in ERROR_CODE_IO_UNSPECIFIED must auto-fallback to MPV
+        assertTrue(
+            PlayerEngineRouter.shouldAutoFallbackOnExoError(
+                enginePreference = "auto",
+                errorCode = PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                alreadyTriedMpv = false,
+                cause = RuntimeException("Loader error", IndexOutOfBoundsException("index (0) must be less than size (0)"))
+            )
+        )
+        // Genuine SMB/network IOException without extractor crash must NOT force MPV fallback
+        assertFalse(
+            PlayerEngineRouter.shouldAutoFallbackOnExoError(
+                enginePreference = "auto",
+                errorCode = PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                alreadyTriedMpv = false,
+                cause = java.io.IOException("Connection timed out")
+            )
+        )
+    }
+
+    @Test
+    fun smbLoopbackProxyBuildsCleanAsciiStreamSegmentForSpecialFilenames() {
+        assertEquals(
+            "stream.mkv",
+            SmbLoopbackProxyEngine.buildCleanAsciiStreamSegment(
+                "The World's Strongest Witch - S01E01 - I Tried Using the Internet! WEBDL-1080p.mkv"
+            )
+        )
+        assertEquals(
+            "stream.mp4",
+            SmbLoopbackProxyEngine.buildCleanAsciiStreamSegment("Movie [2024] (4K HDR).MP4")
+        )
+        assertEquals(
+            "stream.mkv",
+            SmbLoopbackProxyEngine.buildCleanAsciiStreamSegment("no_extension_file")
+        )
     }
 
     @Test
