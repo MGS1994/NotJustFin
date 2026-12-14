@@ -4,8 +4,12 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.view.WindowManager
 import androidx.annotation.OptIn
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -17,6 +21,7 @@ import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import com.reelfin.android.data.SmbShareConfig
+import com.reelfin.android.player.TvFrameRateMatcher
 import com.reelfin.android.smb.SmbDataSource
 
 internal enum class StreamProfile(
@@ -220,6 +225,44 @@ internal fun Context.findActivity(): Activity? {
         current = current.baseContext
     }
     return null
+}
+
+/**
+ * Restores normal non-player window state cleanly when leaving playback:
+ * - On Android phones (< 600dp smallest width), forces Portrait so the app never gets stuck
+ *   in landscape after exiting a landscape video when Auto-Rotate is disabled.
+ * - On tablets (>= 600dp), restores UNSPECIFIED so both orientations remain usable.
+ * - On Android TV / Google TV, never touches requestedOrientation and restores default display refresh rate.
+ * - Always clears FLAG_KEEP_SCREEN_ON, resets manual brightness override, and shows system bars.
+ */
+internal fun restoreNonPlayerWindow(activity: Activity?, isTv: Boolean) {
+    if (activity == null || activity.isFinishing || activity.isDestroyed) return
+    runCatching {
+        if (isTv) {
+            TvFrameRateMatcher.restoreDefaultMode(activity)
+        } else {
+            val isTablet = activity.resources.configuration.smallestScreenWidthDp >= 600
+            val targetOrientation = if (isTablet) {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            if (activity.requestedOrientation != targetOrientation) {
+                activity.requestedOrientation = targetOrientation
+            }
+        }
+        val win = activity.window ?: return@runCatching
+        if (!isTv) {
+            val lp = win.attributes
+            if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                win.attributes = lp
+            }
+        }
+        win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.getInsetsController(win, win.decorView)
+            .show(WindowInsetsCompat.Type.systemBars())
+    }
 }
 
 internal fun formatDurationMs(ms: Long): String {

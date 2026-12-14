@@ -521,10 +521,12 @@ fun PlayerScreen(
         }
     }
 
+    var exitRequested by remember { mutableStateOf(false) }
+
     // Immersive landscape fullscreen + keep screen awake (skip orientation/brightness overrides on TV)
-    DisposableEffect(activity, isLandscape, isInPipMode, isTv) {
+    DisposableEffect(activity, isLandscape, isInPipMode, isTv, exitRequested) {
         val win = activity?.window
-        if (activity != null && win != null && !isInPipMode) {
+        if (activity != null && win != null && !isInPipMode && !exitRequested) {
             if (!isTv) {
                 activity.requestedOrientation = if (isLandscape) {
                     ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -543,21 +545,7 @@ fun PlayerScreen(
 
     DisposableEffect(isTv) {
         onDispose {
-            if (isTv) {
-                TvFrameRateMatcher.restoreDefaultMode(activity)
-            }
-            val win = activity?.window
-            if (activity != null && win != null) {
-                if (!isTv) {
-                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                    val lp = win.attributes
-                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                    win.attributes = lp
-                }
-                win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                val controller = WindowCompat.getInsetsController(win, win.decorView)
-                controller.show(WindowInsetsCompat.Type.systemBars())
-            }
+            restoreNonPlayerWindow(activity, isTv)
         }
     }
 
@@ -2000,12 +1988,39 @@ fun PlayerScreen(
             activeSkipSegment?.type == SkipSegmentType.OUTRO
         )
 
+    fun exitPlayerSafely() {
+        if (exitRequested) return
+        exitRequested = true
+        mainActivity?.isPlayerActiveForPip = false
+        // Snapshot live position/duration and stop/detach native surfaces BEFORE popping route or rotating
+        val capPos = currentActivePositionMs()
+        val capDur = currentActiveDurationMs()
+        if (capPos > 0L) latestPositionRef.set(capPos)
+        if (capDur > 0L) latestDurationRef.set(capDur)
+        if (latestIsUsingMpv) {
+            latestMpvController.get()?.prepareForExit()
+        } else {
+            runCatching {
+                latestExoPlayer.playWhenReady = false
+                latestExoPlayer.pause()
+            }
+        }
+        restoreNonPlayerWindow(activity, isTv)
+        onBack()
+    }
+
     // Auto-close player immediately on movie or final-episode completion (or when Up Next is dismissed / sleep ends)
     LaunchedEffect(initialItem.id, isPlaybackEnded, nextEpisode, upNextDismissed, sleepEndedPlayback) {
         val shouldAutoClose = isPlaybackEnded &&
             (nextEpisode == null || onPlayNext == null || upNextDismissed || sleepEndedPlayback)
         if (shouldAutoClose && !completionExitTriggered) {
             completionExitTriggered = true
+            exitRequested = true
+            mainActivity?.isPlayerActiveForPip = false
+            if (latestIsUsingMpv) {
+                latestMpvController.get()?.prepareForExit()
+            }
+            restoreNonPlayerWindow(activity, isTv)
             onPlaybackCompleted(initialItem)
         }
     }
@@ -2035,7 +2050,7 @@ fun PlayerScreen(
                 hudInteractionTick++
             }
             isTv && showHud -> showHud = false
-            else -> onBack()
+            else -> exitPlayerSafely()
         }
     }
 
@@ -2352,6 +2367,7 @@ fun PlayerScreen(
         if (isUsingMpv && activeMpv != null) {
             AndroidView(
                 factory = { ctx -> activeMpv.createSurfaceView(ctx) },
+                onRelease = { sv -> activeMpv.detachSurfaceView(sv) },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -2497,7 +2513,7 @@ fun PlayerScreen(
             onHudFocusActivity = { hudInteractionTick++ },
             onTvScrubStep = ::stepTvTimelineScrub,
             onTvScrubCommit = ::commitTvTimelineScrub,
-            onBack = onBack,
+            onBack = ::exitPlayerSafely,
             onUnlock = {
                 isLocked = false
                 hudInteractionTick++
@@ -2641,7 +2657,7 @@ fun PlayerScreen(
                     playerErrorDetail = null
                 },
                 onOpenExternalPlayer = ::launchInExternalPlayer,
-                onClose = onBack
+                onClose = ::exitPlayerSafely
             )
         }
 

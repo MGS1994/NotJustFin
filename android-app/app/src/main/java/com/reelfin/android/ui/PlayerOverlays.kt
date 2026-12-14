@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -701,6 +702,7 @@ internal fun PlayerCinemaHud(
                                 colors = listOf(Color.Black.copy(alpha = 0.84f), Color.Transparent)
                             )
                         )
+                        .then(if (!isTv) Modifier.displayCutoutPadding() else Modifier)
                         .padding(
                             horizontal = if (isTv) 32.dp else 20.dp,
                             vertical = if (isTv) 20.dp else 14.dp
@@ -821,6 +823,29 @@ internal fun PlayerCinemaHud(
                                 contentDescription = "Aspect ratio $currentResizeLabel",
                                 onClick = onCycleResize
                             )
+                            Spacer(Modifier.width(2.dp))
+                            Surface(
+                                color = GlassSurface,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .bouncyClickable(
+                                        scaleDown = 0.9f,
+                                        focusShape = CircleShape,
+                                        focusScale = 1.08f,
+                                        onClick = onBack
+                                    )
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Close player",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
                         } else {
                             TvPlayerPillButton(
                                 icon = Icons.Default.Fullscreen,

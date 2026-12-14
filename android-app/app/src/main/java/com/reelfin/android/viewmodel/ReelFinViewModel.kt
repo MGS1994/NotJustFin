@@ -600,7 +600,58 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun exitPlayback() {
-        _uiState.update { it.copy(activePlayback = null) }
+        val currentState = _uiState.value
+        val closingItem = currentState.activePlayback?.item
+        val isRawFolderVideo = closingItem != null &&
+            (closingItem.id.startsWith("smbraw:") || closingItem.type.equals("Video", ignoreCase = true))
+
+        val cachedDetail = if (
+            closingItem != null &&
+            !currentState.showDownloadsScreen &&
+            currentState.selectedItem == null &&
+            !isRawFolderVideo
+        ) {
+            resolveDetailTargetFromCache(currentState, closingItem)
+                ?: if (closingItem.type == "Movie" || closingItem.type == "Series") closingItem else null
+        } else {
+            null
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                activePlayback = null,
+                selectedItem = state.selectedItem ?: cachedDetail
+            )
+        }
+
+        // If an episode was started directly from Home/Continue Watching and its parent Series
+        // wasn't in the in-memory library cache yet, resolve it asynchronously and open its Details screen.
+        if (
+            closingItem != null &&
+            !currentState.showDownloadsScreen &&
+            currentState.selectedItem == null &&
+            cachedDetail == null &&
+            !isRawFolderVideo &&
+            closingItem.type == "Episode"
+        ) {
+            viewModelScope.launch {
+                val resolvedDetail = resolveDetailTargetAsync(closingItem)
+                if (resolvedDetail != null) {
+                    _uiState.update { state ->
+                        if (
+                            state.activePlayback == null &&
+                            state.selectedItem == null &&
+                            !state.showDownloadsScreen
+                        ) {
+                            state.copy(selectedItem = resolvedDetail)
+                        } else {
+                            state
+                        }
+                    }
+                }
+            }
+        }
+
         refreshLibrary()
     }
 

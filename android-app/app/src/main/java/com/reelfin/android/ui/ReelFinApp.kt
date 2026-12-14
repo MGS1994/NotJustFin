@@ -2,6 +2,7 @@ package com.reelfin.android.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -108,6 +109,16 @@ fun ReelFinApp(
         else -> AppRoute.Main(activeMode, activeSession)
     }
 
+    val activity = remember(context) { context.findActivity() }
+    val isInPlayerRoute = currentRoute is AppRoute.Player
+
+    // Safety net: ensure non-player screens always have portrait (phones) / normal system bars restored
+    LaunchedEffect(isInPlayerRoute, isTv, activity) {
+        if (!isInPlayerRoute) {
+            restoreNonPlayerWindow(activity, isTv)
+        }
+    }
+
     val downloadBadgeCount = remember(offlineDownloads) {
         offlineDownloads.values.count {
             it.status == OfflineDownloadRecord.STATUS_DOWNLOADING ||
@@ -126,8 +137,12 @@ fun ReelFinApp(
         },
         transitionSpec = {
             when {
-                targetState is AppRoute.Player || initialState is AppRoute.Player ->
-                    fadeIn(tween(240)) togetherWith fadeOut(tween(200))
+                // Immediately unmount PlayerScreen on exit so native SurfaceView / MPV teardown
+                // never overlaps with a 200ms fadeOut while orientation rotates back to portrait.
+                initialState is AppRoute.Player ->
+                    fadeIn(tween(140)) togetherWith ExitTransition.None
+                targetState is AppRoute.Player ->
+                    fadeIn(tween(200)) togetherWith fadeOut(tween(150))
                 targetState is AppRoute.Detail || targetState is AppRoute.CollectionDetail || targetState is AppRoute.Downloads ->
                     (fadeIn(tween(240)) + slideInVertically(tween(260)) { it / 10 }) togetherWith fadeOut(tween(180))
                 initialState is AppRoute.Detail || initialState is AppRoute.CollectionDetail || initialState is AppRoute.Downloads ->

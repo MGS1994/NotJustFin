@@ -11,6 +11,7 @@ import com.reelfin.android.data.PlaybackPreferences
 import dev.jdtech.mpv.MPVLib
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToLong
 
 data class MpvTrackOption(
@@ -76,6 +77,8 @@ class MpvPlayerController(
 
     @Volatile
     private var destroyed = false
+
+    private val nativeDestroyed = AtomicBoolean(false)
 
     @Volatile
     private var surfaceAttached = false
@@ -505,24 +508,70 @@ class MpvPlayerController(
     fun currentDurationMs(): Long = state.durationMs
     fun isCurrentlyPlaying(): Boolean = state.isPlaying
 
+    /**
+     * Fast, deadlock-safe pre-exit hook invoked BEFORE route pop and orientation change.
+     * Immediately halts native callbacks/state updates, removes the SurfaceHolder callback,
+     * pauses playback, and detaches the EGL surface while the Android Surface is still valid.
+     */
+    fun prepareForExit() {
+        destroyed = true
+        pendingLoadQueued = false
+        mainHandler.removeCallbacksAndMessages(null)
+        runCatching { currentSurfaceView?.holder?.removeCallback(this) }
+        currentSurfaceView = null
+        synchronized(mpvLock) {
+            if (!initialized || nativeDestroyed.get()) return
+            runCatching { MPVLib.removeObserver(this) }
+            runCatching { MPVLib.removeLogObserver(this) }
+            runCatching { MPVLib.setPropertyBoolean("pause", true) }
+            runCatching { MPVLib.command(arrayOf("stop")) }
+            if (surfaceAttached) {
+                runCatching { MPVLib.setPropertyString("vo", "null") }
+                runCatching { MPVLib.setPropertyString("force-window", "no") }
+                runCatching { MPVLib.detachSurface() }
+                surfaceAttached = false
+            }
+        }
+    }
+
+    fun detachSurfaceView(view: SurfaceView?) {
+        runCatching { view?.holder?.removeCallback(this) }
+        if (currentSurfaceView === view) {
+            currentSurfaceView = null
+        }
+        synchronized(mpvLock) {
+            if (!initialized || nativeDestroyed.get() || !surfaceAttached) return
+            runCatching { MPVLib.setPropertyString("vo", "null") }
+            runCatching { MPVLib.setPropertyString("force-window", "no") }
+            runCatching { MPVLib.detachSurface() }
+            surfaceAttached = false
+        }
+    }
+
     fun release() {
+        // Flip destroyed BEFORE acquiring mpvLock so any native event callback exits immediately
+        destroyed = true
+        pendingLoadQueued = false
+        mainHandler.removeCallbacksAndMessages(null)
         synchronized(mpvLock) {
             releaseInternalLocked()
         }
     }
 
     private fun releaseInternalLocked() {
-        if (destroyed) return
         destroyed = true
         pendingLoadQueued = false
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { currentSurfaceView?.holder?.removeCallback(this) }
         currentSurfaceView = null
-        if (initialized) {
+        if (initialized && nativeDestroyed.compareAndSet(false, true)) {
             runCatching { MPVLib.removeObserver(this) }
             runCatching { MPVLib.removeLogObserver(this) }
+            runCatching { MPVLib.setPropertyBoolean("pause", true) }
+            runCatching { MPVLib.command(arrayOf("stop")) }
             if (surfaceAttached) {
                 runCatching { MPVLib.setPropertyString("vo", "null") }
+                runCatching { MPVLib.setPropertyString("force-window", "no") }
                 runCatching { MPVLib.detachSurface() }
                 surfaceAttached = false
             }
@@ -537,12 +586,14 @@ class MpvPlayerController(
     // --- SurfaceHolder.Callback ---
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        if (destroyed) return
         attachSurface(holder.surface)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        if (destroyed) return
         synchronized(mpvLock) {
-            if (!initialized || destroyed) return
+            if (!initialized || destroyed || nativeDestroyed.get()) return
             if (!surfaceAttached) {
                 attachSurfaceLocked(holder.surface)
             }
@@ -554,7 +605,7 @@ class MpvPlayerController(
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         synchronized(mpvLock) {
-            if (!initialized || destroyed || !surfaceAttached) return
+            if (!initialized || nativeDestroyed.get() || !surfaceAttached) return
             runCatching { MPVLib.setPropertyString("vo", "null") }
             runCatching { MPVLib.setPropertyString("force-window", "no") }
             runCatching { MPVLib.detachSurface() }
