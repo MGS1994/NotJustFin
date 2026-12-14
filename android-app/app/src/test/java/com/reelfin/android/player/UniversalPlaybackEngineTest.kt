@@ -1,0 +1,225 @@
+package com.reelfin.android.player
+
+import androidx.media3.common.PlaybackException
+import com.reelfin.android.data.AppUpdater
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class UniversalPlaybackEngineTest {
+
+    @Test
+    fun smartAutoRoutesSmbHdrOnSdrDisplayToBuiltInMpvWithToneMapping() {
+        val sdrDisplay = DisplayDynamicRangeCaps(
+            supportsDolbyVision = false,
+            supportsHdr10 = false,
+            supportsHdr10Plus = false,
+            supportsHlg = false
+        )
+        val decision = PlayerEngineRouter.decideInitialEngine(
+            enginePreference = "auto",
+            isSmb = true,
+            isOffline = false,
+            fileNameOrPath = "Movies/Dune.Part.Two.2024.2160p.HDR10.mkv",
+            displayCaps = sdrDisplay
+        )
+        assertEquals(ActivePlayerEngine.MPV, decision.engine)
+        assertTrue(decision.enableGpuToneMapping)
+    }
+
+    @Test
+    fun smartAutoKeepsExoPlayerForSmbHdrOnHdrCapableDisplay() {
+        val hdrTv = DisplayDynamicRangeCaps(
+            supportsDolbyVision = false,
+            supportsHdr10 = true,
+            supportsHdr10Plus = false,
+            supportsHlg = true
+        )
+        val decision = PlayerEngineRouter.decideInitialEngine(
+            enginePreference = "auto",
+            isSmb = true,
+            isOffline = false,
+            fileNameOrPath = "Movies/Dune.Part.Two.2024.2160p.HDR10.mkv",
+            displayCaps = hdrTv
+        )
+        assertEquals(ActivePlayerEngine.EXOPLAYER, decision.engine)
+        assertFalse(decision.enableGpuToneMapping)
+    }
+
+    @Test
+    fun smartAutoRoutesDolbyVisionProfile5OnNonDvDisplayToMpv() {
+        val hdr10OnlyTv = DisplayDynamicRangeCaps(supportsDolbyVision = false, supportsHdr10 = true)
+        val decision = PlayerEngineRouter.decideInitialEngine(
+            enginePreference = "auto",
+            isSmb = false,
+            isOffline = false,
+            hdrHint = "Dolby Vision",
+            isDolbyVisionProfile5 = true,
+            displayCaps = hdr10OnlyTv
+        )
+        assertEquals(ActivePlayerEngine.MPV, decision.engine)
+        assertTrue(decision.enableGpuToneMapping)
+    }
+
+    @Test
+    fun smartAutoRoutesLegacyContainersAndHi10pAnimeAndStyledAssToMpv() {
+        val hdrTv = DisplayDynamicRangeCaps(supportsHdr10 = true)
+
+        val aviDecision = PlayerEngineRouter.decideInitialEngine(
+            enginePreference = "auto",
+            isSmb = true,
+            isOffline = false,
+            fileNameOrPath = "Classics/OldMovie.avi",
+            displayCaps = hdrTv
+        )
+        assertEquals(ActivePlayerEngine.MPV, aviDecision.engine)
+
+        val hi10pDecision = PlayerEngineRouter.decideInitialEngine(
+            enginePreference = "auto",
+            isSmb = true,
+            isOffline = false,
+            fileNameOrPath = "Anime/[SubGroup] Show - 01 [BD 1080p Hi10P].mkv",
+            displayCaps = hdrTv
+        )
+        assertEquals(ActivePlayerEngine.MPV, hi10pDecision.engine)
+
+        val assDecision = PlayerEngineRouter.decideInitialEngine(
+            enginePreference = "auto",
+            isSmb = false,
+            isOffline = false,
+            fileNameOrPath = "Anime/Episode01.mkv",
+            preserveEmbeddedAssStyles = true,
+            hasStyledAssSubtitles = true,
+            displayCaps = hdrTv
+        )
+        assertEquals(ActivePlayerEngine.MPV, assDecision.engine)
+    }
+
+    @Test
+    fun manualEnginePreferenceAlwaysOverridesSmartAuto() {
+        val sdrDisplay = DisplayDynamicRangeCaps()
+        val forcedExo = PlayerEngineRouter.decideInitialEngine(
+            enginePreference = "exoplayer",
+            isSmb = true,
+            isOffline = false,
+            fileNameOrPath = "Movie.2160p.HDR10.mkv",
+            displayCaps = sdrDisplay
+        )
+        assertEquals(ActivePlayerEngine.EXOPLAYER, forcedExo.engine)
+
+        val forcedMpv = PlayerEngineRouter.decideInitialEngine(
+            enginePreference = "mpv",
+            isSmb = false,
+            isOffline = false,
+            fileNameOrPath = "Simple1080p.mp4",
+            displayCaps = DisplayDynamicRangeCaps(supportsHdr10 = true)
+        )
+        assertEquals(ActivePlayerEngine.MPV, forcedMpv.engine)
+    }
+
+    @Test
+    fun exoErrorFallbackTriggersOnlyInAutoModeBeforeMpvAttempt() {
+        assertTrue(
+            PlayerEngineRouter.shouldAutoFallbackOnExoError(
+                enginePreference = "auto",
+                errorCode = PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                alreadyTriedMpv = false
+            )
+        )
+        assertTrue(
+            PlayerEngineRouter.shouldAutoFallbackOnExoError(
+                enginePreference = "auto",
+                errorCode = PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                alreadyTriedMpv = false
+            )
+        )
+        assertFalse(
+            PlayerEngineRouter.shouldAutoFallbackOnExoError(
+                enginePreference = "auto",
+                errorCode = PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                alreadyTriedMpv = true
+            )
+        )
+        assertFalse(
+            PlayerEngineRouter.shouldAutoFallbackOnExoError(
+                enginePreference = "exoplayer",
+                errorCode = PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                alreadyTriedMpv = false
+            )
+        )
+        assertFalse(
+            PlayerEngineRouter.shouldAutoFallbackOnExoError(
+                enginePreference = "auto",
+                errorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                alreadyTriedMpv = false
+            )
+        )
+    }
+
+    @Test
+    fun cinemaFormatBadgeResolvesHdrDolbyVisionAndImmersiveAudioCombinations() {
+        val dvAtmos = CinemaFormatBadgeResolver.resolve(
+            hdrTag = "Dolby Vision",
+            audioCodec = "Dolby Atmos"
+        )
+        assertEquals(CinemaVideoBadge.DOLBY_VISION, dvAtmos.video)
+        assertEquals(CinemaAudioBadge.DOLBY_ATMOS, dvAtmos.audio)
+        assertEquals("DOLBY VISION", dvAtmos.videoDisplayText)
+        assertFalse(dvAtmos.isEmpty)
+
+        val toneMappedHdr = CinemaFormatBadgeResolver.resolve(
+            hdrTag = "HDR10 (Tone-Mapped)",
+            audioCodec = "DTS-HD MA",
+            isToneMapped = true
+        )
+        assertEquals(CinemaVideoBadge.HDR10, toneMappedHdr.video)
+        assertEquals(CinemaAudioBadge.DTS_HD_MA, toneMappedHdr.audio)
+        assertEquals("HDR10 · TONE-MAPPED", toneMappedHdr.videoDisplayText)
+
+        val hlgTrueHd = CinemaFormatBadgeResolver.resolve(
+            hdrTag = "HLG",
+            audioCodec = "TrueHD"
+        )
+        assertEquals(CinemaVideoBadge.HLG, hlgTrueHd.video)
+        assertEquals(CinemaAudioBadge.DOLBY_TRUEHD, hlgTrueHd.audio)
+
+        val sdrStereo = CinemaFormatBadgeResolver.resolve(
+            hdrTag = "",
+            videoCodec = "AVC (H.264)",
+            audioCodec = "AAC",
+            audioHint = "Stereo",
+            fileNameOrPath = "Sitcom.S01E01.1080p.mkv"
+        )
+        assertTrue(sdrStereo.isEmpty)
+        assertNull(sdrStereo.video)
+        assertNull(sdrStereo.audio)
+    }
+
+    @Test
+    fun appUpdaterSelectsMatchingAbiOrSafeUniversalFallback() {
+        val splitReleaseAssets = listOf(
+            AppUpdater.ApkAssetCandidate("ReelFin-v1.0.0-arm64-v8a.apk", "https://github.com/MGS1994/Reelfin/releases/download/v1.0.0/arm64.apk", 22_000_000L),
+            AppUpdater.ApkAssetCandidate("ReelFin-v1.0.0-armeabi-v7a.apk", "https://github.com/MGS1994/Reelfin/releases/download/v1.0.0/arm32.apk", 20_000_000L),
+            AppUpdater.ApkAssetCandidate("ReelFin-v1.0.0-universal.apk", "https://github.com/MGS1994/Reelfin/releases/download/v1.0.0/universal.apk", 40_000_000L)
+        )
+
+        val picked64 = AppUpdater.selectBestApkAsset(splitReleaseAssets, listOf("arm64-v8a", "armeabi-v7a"))
+        assertEquals("ReelFin-v1.0.0-arm64-v8a.apk", picked64?.name)
+
+        // 32-bit Android TV stick must pick armeabi-v7a, NEVER alphabetical arm64-v8a
+        val picked32 = AppUpdater.selectBestApkAsset(splitReleaseAssets, listOf("armeabi-v7a", "armeabi"))
+        assertEquals("ReelFin-v1.0.0-armeabi-v7a.apk", picked32?.name)
+
+        // Single universal APK works on every device
+        val universalOnly = listOf(
+            AppUpdater.ApkAssetCandidate("ReelFin-v1.0.0.apk", "https://github.com/MGS1994/Reelfin/releases/download/v1.0.0/ReelFin-v1.0.0.apk", 38_000_000L)
+        )
+        assertEquals("ReelFin-v1.0.0.apk", AppUpdater.selectBestApkAsset(universalOnly, listOf("armeabi-v7a"))?.name)
+
+        // Incompatible ABI-only asset is rejected instead of downloading a broken APK
+        val arm64Only = listOf(splitReleaseAssets.first())
+        assertNull(AppUpdater.selectBestApkAsset(arm64Only, listOf("armeabi-v7a")))
+    }
+}

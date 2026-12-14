@@ -46,7 +46,8 @@ data class PlaybackPreferences(
     val subtitleBottomPadding: Float = 0.11f, // 0.06f (low), 0.11f (default), 0.18f (high)
     val dolbyVisionFallbackMode: String = "auto", // "auto", "hdr10", "off"
     val audioPassthroughMode: String = "auto", // "auto", "force", "pcm"
-    val preserveEmbeddedAssStyles: Boolean = false
+    val preserveEmbeddedAssStyles: Boolean = false,
+    val playerEngineMode: String = "auto" // "auto", "exoplayer", "mpv"
 )
 
 class SessionManager(context: Context) {
@@ -225,7 +226,8 @@ class SessionManager(context: Context) {
                 subtitleColorKey = loaded.subtitleColorKey.ifNullOrBlank("white"),
                 subtitleBgStyle = loaded.subtitleBgStyle.ifNullOrBlank("frosted"),
                 dolbyVisionFallbackMode = loaded.dolbyVisionFallbackMode.ifNullOrBlank("auto"),
-                audioPassthroughMode = loaded.audioPassthroughMode.ifNullOrBlank("auto")
+                audioPassthroughMode = loaded.audioPassthroughMode.ifNullOrBlank("auto"),
+                playerEngineMode = loaded.playerEngineMode.ifNullOrBlank("auto")
             )
         }.getOrDefault(PlaybackPreferences())
     }

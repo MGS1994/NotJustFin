@@ -86,21 +86,24 @@ object AppUpdater {
                 }
 
                 val assets = json.optJSONArray("assets") ?: return@use null
-                var apkUrl = ""
-                var apkName = "ReelFin-$tag.apk"
-                var apkSize = 0L
+                val candidates = mutableListOf<ApkAssetCandidate>()
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
                     val name = asset.optString("name").trim()
                     val url = asset.optString("browser_download_url").trim()
                     if (name.endsWith(".apk", ignoreCase = true) && isAllowedDownloadUrl(url)) {
-                        apkName = name
-                        apkUrl = url
-                        apkSize = asset.optLong("size", 0L)
-                        break
+                        candidates += ApkAssetCandidate(
+                            name = name,
+                            url = url,
+                            sizeBytes = asset.optLong("size", 0L)
+                        )
                     }
                 }
-                if (apkUrl.isBlank()) return@use null
+                val selectedAsset = selectBestApkAsset(candidates, Build.SUPPORTED_ABIS.toList())
+                    ?: return@use null
+                val apkName = selectedAsset.name
+                val apkUrl = selectedAsset.url
+                val apkSize = selectedAsset.sizeBytes
 
                 val htmlUrl = json.optString("html_url").trim()
                     .takeIf { it.startsWith("https://github.com/MGS1994/Reelfin/", ignoreCase = true) }
@@ -349,6 +352,53 @@ object AppUpdater {
         val cleaned = raw.trim().removePrefix("v").removePrefix("V").substringBefore('-')
         val parts = cleaned.split('.')
         return IntArray(3) { idx -> parts.getOrNull(idx)?.toIntOrNull() ?: 0 }
+    }
+
+    internal data class ApkAssetCandidate(
+        val name: String,
+        val url: String,
+        val sizeBytes: Long
+    )
+
+    private val KNOWN_ABI_TOKENS = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+
+    /**
+     * Picks the best APK asset for this device's supported CPU ABIs:
+     * 1. Exact ABI match in Build.SUPPORTED_ABIS priority order (e.g. arm64-v8a before armeabi-v7a)
+     * 2. Universal APK (explicitly named "universal" or carrying no ABI token)
+     * Never selects an incompatible ABI-specific APK (such as arm64-v8a on a 32-bit device).
+     */
+    internal fun selectBestApkAsset(
+        candidates: List<ApkAssetCandidate>,
+        supportedAbis: List<String>
+    ): ApkAssetCandidate? {
+        if (candidates.isEmpty()) return null
+        if (candidates.size == 1) {
+            val single = candidates.first()
+            val singleAbi = detectAssetAbi(single.name)
+            return if (singleAbi == null || supportedAbis.any { it.equals(singleAbi, ignoreCase = true) }) {
+                single
+            } else {
+                null
+            }
+        }
+
+        for (abi in supportedAbis) {
+            val exact = candidates.firstOrNull { candidate ->
+                detectAssetAbi(candidate.name)?.equals(abi, ignoreCase = true) == true
+            }
+            if (exact != null) return exact
+        }
+
+        val explicitUniversal = candidates.firstOrNull { it.name.contains("universal", ignoreCase = true) }
+        if (explicitUniversal != null) return explicitUniversal
+
+        return candidates.firstOrNull { detectAssetAbi(it.name) == null }
+    }
+
+    private fun detectAssetAbi(fileName: String): String? {
+        val lower = fileName.lowercase()
+        return KNOWN_ABI_TOKENS.firstOrNull { token -> lower.contains(token) }
     }
 
     private fun isAllowedDownloadUrl(url: String): Boolean {

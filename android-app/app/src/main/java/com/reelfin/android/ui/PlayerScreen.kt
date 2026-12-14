@@ -86,18 +86,26 @@ import com.reelfin.android.data.PlaybackPreferences
 import com.reelfin.android.data.PlaybackProgressPayload
 import com.reelfin.android.data.ServerSession
 import com.reelfin.android.data.UnifiedMediaItem
+import com.reelfin.android.player.ActivePlayerEngine
 import com.reelfin.android.player.AudioBoostController
+import com.reelfin.android.player.CinemaFormatBadge
+import com.reelfin.android.player.CinemaFormatBadgeResolver
+import com.reelfin.android.player.DisplayDynamicRangeCaps
 import com.reelfin.android.player.DisplayHdrCapabilitiesHelper
 import com.reelfin.android.player.DolbyVisionFallbackCodecSelector
 import com.reelfin.android.player.ExternalPlayerLauncher
 import com.reelfin.android.player.HdmiAudioCapabilitiesHelper
 import com.reelfin.android.player.LanguageCatalog
+import com.reelfin.android.player.MpvPlaybackState
+import com.reelfin.android.player.MpvPlayerController
 import com.reelfin.android.player.OffsetTextRenderer
 import com.reelfin.android.player.PlaybackPersistenceCoordinator
+import com.reelfin.android.player.PlayerEngineRouter
 import com.reelfin.android.player.ScrubPreviewFrame
 import com.reelfin.android.player.ScrubPreviewProvider
 import com.reelfin.android.player.SegmentResolver
 import com.reelfin.android.player.SkipSegmentType
+import com.reelfin.android.player.SmbProxyForegroundService
 import com.reelfin.android.player.SubtitleStyleHelper
 import com.reelfin.android.player.TvFrameRateMatcher
 import com.reelfin.android.smb.CachedSmbSubtitle
@@ -167,7 +175,8 @@ fun PlayerScreen(
     var logoLoadFailed by remember(initialItem.id) { mutableStateOf(false) }
 
     val directPlayOnly = playbackPreferences.directPlayOnly
-    val displaySupportsDv = remember(activity) { DisplayHdrCapabilitiesHelper.supportsDolbyVision(activity) }
+    val displayHdrCaps = remember(activity) { DisplayDynamicRangeCaps.detect(activity) }
+    val displaySupportsDv = displayHdrCaps.supportsDolbyVision
     val hdmiAudioSummary = remember(context) { HdmiAudioCapabilitiesHelper.detectCapabilities(context) }
     var detectedDvProfile5 by remember(initialItem.id) {
         mutableStateOf(DisplayHdrCapabilitiesHelper.itemHasDolbyVisionProfile5(initialItem.jellyfinItem))
@@ -179,6 +188,56 @@ fun PlayerScreen(
         isProfile5 = detectedDvProfile5
     )
     val audioPassthroughMode = playbackPreferences.audioPassthroughMode
+
+    // Smart Auto dual-engine coordinator (Media3 ExoPlayer + Embedded libmpv)
+    var mpvFallbackTriggered by remember(initialItem.id) { mutableStateOf(false) }
+    var mpvFallbackReason by remember(initialItem.id) { mutableStateOf("") }
+    var mpvController by remember(initialItem.id) { mutableStateOf<MpvPlayerController?>(null) }
+    var mpvState by remember(initialItem.id) { mutableStateOf(MpvPlaybackState()) }
+    val latestMpvController = remember { AtomicReference<MpvPlayerController?>(null) }
+
+    val initialRouting = remember(
+        initialItem.id,
+        playbackPreferences.playerEngineMode,
+        playbackPreferences.preserveEmbeddedAssStyles,
+        displayHdrCaps,
+        detectedDvProfile5,
+        jfItem?.id
+    ) {
+        val mediaPathHint = initialItem.smbRelativePath
+            ?: initialItem.localFilePath
+            ?: (jfItem ?: initialItem.jellyfinItem)?.primaryMediaSource?.container
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "stream.$it" }
+            ?: initialItem.name
+        val hasStyledAss = PlayerEngineRouter.itemHasStyledAssSubtitles(jfItem ?: initialItem.jellyfinItem) ||
+            PlayerEngineRouter.isStyledSubtitleExtension(initialItem.localSubtitlePath)
+        PlayerEngineRouter.decideInitialEngine(
+            enginePreference = playbackPreferences.playerEngineMode,
+            isSmb = isSmb,
+            isOffline = isOffline,
+            fileNameOrPath = mediaPathHint,
+            videoCodecHint = PlayerEngineRouter.extractVideoCodecHint(jfItem ?: initialItem.jellyfinItem),
+            hdrHint = initialItem.hdrLabel,
+            isDolbyVisionProfile5 = detectedDvProfile5,
+            preserveEmbeddedAssStyles = playbackPreferences.preserveEmbeddedAssStyles,
+            hasStyledAssSubtitles = hasStyledAss,
+            displayCaps = displayHdrCaps
+        )
+    }
+
+    val activeEngine = if (mpvFallbackTriggered && !playbackPreferences.playerEngineMode.equals("exoplayer", ignoreCase = true)) {
+        ActivePlayerEngine.MPV
+    } else {
+        initialRouting.engine
+    }
+    val activeEngineReason = if (mpvFallbackTriggered && activeEngine == ActivePlayerEngine.MPV) {
+        mpvFallbackReason.ifBlank { "Automatic fallback to Built-in MPV" }
+    } else {
+        initialRouting.reason
+    }
+    val isUsingMpv = activeEngine == ActivePlayerEngine.MPV
+    val enableMpvToneMapping = initialRouting.enableGpuToneMapping || !displayHdrCaps.supportsAnyHdr
 
     var streamProfile by remember(initialItem.id) { mutableStateOf(StreamProfile.DIRECT) }
     var preferExtensionDecoders by remember(initialItem.id) { mutableStateOf(false) }
@@ -639,10 +698,14 @@ fun PlayerScreen(
         audioBoostController.applyBoost(exoPlayer.audioSessionId, effectiveBoostDb)
     }
 
-    DisposableEffect(lifecycleOwner, exoPlayer, isInPipMode) {
+    DisposableEffect(lifecycleOwner, exoPlayer, isInPipMode, isUsingMpv) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && !isInPipMode) {
-                exoPlayer.pause()
+                if (isUsingMpv) {
+                    latestMpvController.get()?.pause()
+                } else {
+                    exoPlayer.pause()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -664,14 +727,101 @@ fun PlayerScreen(
     val latestFallbackDvToHevc by rememberUpdatedState(fallbackDvToHevc)
     val latestDetectedDvProfile5 by rememberUpdatedState(detectedDvProfile5)
     val latestPlaybackPreferences by rememberUpdatedState(playbackPreferences)
+    val latestIsUsingMpv by rememberUpdatedState(isUsingMpv)
+    val latestMpvFallbackTriggered by rememberUpdatedState(mpvFallbackTriggered)
     val hlsAudioKey = if (!isOffline && !isSmb && effectiveProfile.isHls) selectedServerAudioIndex else null
+
+    // Unified active-engine transport helpers
+    fun currentActivePositionMs(): Long {
+        return if (latestIsUsingMpv) {
+            latestMpvController.get()?.currentPositionMs()?.coerceAtLeast(0L) ?: positionMs
+        } else {
+            runCatching { latestExoPlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(positionMs)
+        }
+    }
+
+    fun currentActiveDurationMs(): Long {
+        return if (latestIsUsingMpv) {
+            latestMpvController.get()?.currentDurationMs()?.coerceAtLeast(0L) ?: durationMs
+        } else {
+            runCatching { latestExoPlayer.duration.coerceAtLeast(0L) }.getOrDefault(durationMs)
+        }
+    }
+
+    fun isActivePlaying(): Boolean {
+        return if (latestIsUsingMpv) {
+            latestMpvController.get()?.isCurrentlyPlaying() ?: isPlaying
+        } else {
+            runCatching { latestExoPlayer.isPlaying }.getOrDefault(isPlaying)
+        }
+    }
+
+    fun playActivePlayer() {
+        if (latestIsUsingMpv) {
+            latestMpvController.get()?.play()
+        } else {
+            latestExoPlayer.play()
+        }
+    }
+
+    fun pauseActivePlayer() {
+        if (latestIsUsingMpv) {
+            latestMpvController.get()?.pause()
+        } else {
+            latestExoPlayer.pause()
+        }
+    }
+
+    fun toggleActivePlayPause() {
+        if (latestIsUsingMpv) {
+            latestMpvController.get()?.togglePlayPause()
+        } else {
+            if (latestExoPlayer.isPlaying) latestExoPlayer.pause() else latestExoPlayer.play()
+        }
+    }
+
+    fun seekActivePlayer(targetMs: Long) {
+        val clamped = targetMs.coerceAtLeast(0L)
+        if (latestIsUsingMpv) {
+            latestMpvController.get()?.seekTo(clamped)
+        } else {
+            latestExoPlayer.seekTo(clamped)
+        }
+    }
+
+    fun switchToBuiltInMpv(reason: String, showToast: Boolean = true) {
+        val capturedPos = maxOf(
+            runCatching { latestExoPlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L),
+            latestPositionRef.get(),
+            positionMs
+        )
+        if (capturedPos > 0L) {
+            latestPositionRef.set(capturedPos)
+            positionMs = capturedPos
+        }
+        runCatching {
+            latestExoPlayer.playWhenReady = false
+            latestExoPlayer.stop()
+            latestExoPlayer.clearMediaItems()
+        }
+        activeCompressedPassthrough = false
+        playerError = null
+        playerErrorDetail = null
+        autoRetryCount = 0
+        isBuffering = true
+        mpvFallbackReason = reason
+        mpvFallbackTriggered = true
+        if (showToast) {
+            toastLabel = "Built-in MPV · $reason"
+        }
+    }
 
     val externalPlayerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val returnedMs = ExternalPlayerLauncher.extractReturnedPositionMs(result.data)
         if (returnedMs != null && returnedMs > 0L) {
-            latestExoPlayer.seekTo(returnedMs)
+            seekActivePlayer(returnedMs)
             positionMs = returnedMs
             latestPositionRef.set(returnedMs)
             onExternalPlaybackProgress(initialItem, returnedMs)
@@ -681,13 +831,17 @@ fun PlayerScreen(
 
     fun launchInExternalPlayer() {
         val livePos = maxOf(
-            runCatching { exoPlayer.currentPosition }.getOrDefault(0L),
+            currentActivePositionMs(),
             latestPositionRef.get(),
             positionMs
         ).coerceAtLeast(0L)
-        // Pause & stop ready state so ExoPlayer abandons Android Audio Focus cleanly
-        exoPlayer.playWhenReady = false
-        exoPlayer.pause()
+        // Pause active engine so Android Audio Focus is abandoned cleanly
+        if (isUsingMpv) {
+            latestMpvController.get()?.pause()
+        } else {
+            exoPlayer.playWhenReady = false
+            exoPlayer.pause()
+        }
         latestPositionRef.set(livePos)
         drawerTab = null
         scope.launch {
@@ -727,9 +881,328 @@ fun PlayerScreen(
         itemWasTranscodingRef.set(effectiveProfile.isHls)
     }
 
-    // Load Offline Local File, SMB2/SMB3 stream, OR Jellyfin Direct / Server-Negotiated HLS stream
+    // Embedded Built-in MPV Controller lifecycle (created only while MPV engine is active)
+    DisposableEffect(isUsingMpv, initialItem.id, enableMpvToneMapping) {
+        if (!isUsingMpv) {
+            latestMpvController.set(null)
+            mpvController = null
+            onDispose { }
+        } else {
+            // Release ExoPlayer audio focus & hardware decoder slot before initializing libmpv
+            runCatching {
+                exoPlayer.playWhenReady = false
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+            }
+            activeCompressedPassthrough = false
+            val controller = MpvPlayerController(
+                context = context,
+                displayCaps = displayHdrCaps,
+                forceToneMapping = enableMpvToneMapping,
+                onStateChanged = { nextState -> mpvState = nextState }
+            )
+            controller.initialize()
+            mpvController = controller
+            latestMpvController.set(controller)
+            onDispose {
+                val capPos = controller.currentPositionMs()
+                val capDur = controller.currentDurationMs()
+                if (capPos > 0L) latestPositionRef.set(capPos)
+                if (capDur > 0L) latestDurationRef.set(capDur)
+                controller.release()
+                if (latestMpvController.get() === controller) {
+                    latestMpvController.set(null)
+                }
+                if (mpvController === controller) {
+                    mpvController = null
+                }
+            }
+        }
+    }
+
+    // Load media into Built-in MPV when MPV engine is active
+    LaunchedEffect(
+        mpvController,
+        isUsingMpv,
+        initialItem.id,
+        effectiveProfile,
+        hlsAudioKey,
+        disableSmbExternalSubs,
+        retryCounter
+    ) {
+        val ctrl = mpvController
+        if (!isUsingMpv || ctrl == null) return@LaunchedEffect
+
+        val isEpisodeSwitch = lastLoadedItemId != initialItem.id
+        lastLoadedItemId = initialItem.id
+        playerError = null
+        playerErrorDetail = null
+        isBuffering = true
+        isPlaybackEnded = false
+
+        val resumeTarget = if (isEpisodeSwitch) {
+            initialStartPosMs
+        } else {
+            maxOf(
+                ctrl.currentPositionMs().coerceAtLeast(0L),
+                latestPositionRef.get().coerceAtLeast(0L),
+                positionMs.coerceAtLeast(0L)
+            )
+        }
+
+        when {
+            isOffline -> {
+                val localPath = initialItem.localFilePath
+                val videoFile = localPath?.let { File(it) }
+                if (videoFile == null || !videoFile.exists()) {
+                    isBuffering = false
+                    playerError = "Downloaded video file could not be found on this device."
+                    return@LaunchedEffect
+                }
+                val extSubs = buildList {
+                    val subPath = initialItem.localSubtitlePath
+                    if (!subPath.isNullOrBlank() && File(subPath).exists()) {
+                        add(subPath to "Downloaded Subtitle")
+                    }
+                }
+                ctrl.loadMedia(
+                    url = videoFile.absolutePath,
+                    startPositionMs = resumeTarget,
+                    externalSubtitles = extSubs,
+                    preferences = playbackPreferences,
+                    speed = playbackSpeed,
+                    resizeModeIndex = resizeModeIndex,
+                    subtitleDelayMs = subtitleOffsetMs
+                )
+            }
+
+            isSmb -> {
+                val share = initialItem.smbShare
+                val relPath = initialItem.smbRelativePath
+                if (share == null || relPath.isNullOrBlank()) {
+                    isBuffering = false
+                    playerError = "SMB share credentials or file path are missing for this video."
+                    return@LaunchedEffect
+                }
+                val cachedSubs = if (disableSmbExternalSubs) {
+                    emptyList()
+                } else {
+                    withContext(Dispatchers.IO) {
+                        SmbClientManager.findAndCacheSiblingSubtitles(context, share, relPath)
+                            .filter { it.localFile.exists() && it.localFile.length() > 0L }
+                    }
+                }
+                smbExternalSubs = cachedSubs
+                val proxyUrl = runCatching {
+                    withContext(Dispatchers.IO) {
+                        SmbProxyForegroundService.registerInAppStream(share, relPath)
+                    }
+                }.getOrElse { err ->
+                    isBuffering = false
+                    playerError = "Could not open SMB stream in Built-in MPV (${err.message ?: "connection error"})."
+                    return@LaunchedEffect
+                }
+                ctrl.loadMedia(
+                    url = proxyUrl,
+                    startPositionMs = resumeTarget,
+                    externalSubtitles = cachedSubs.map { it.localFile.absolutePath to it.label },
+                    preferences = playbackPreferences,
+                    speed = playbackSpeed,
+                    resizeModeIndex = resizeModeIndex,
+                    subtitleDelayMs = subtitleOffsetMs
+                )
+            }
+
+            else -> {
+                val sess = jellyfinSession
+                val currentJf = jfItem ?: initialItem.jellyfinItem
+                if (sess == null || currentJf == null) {
+                    isBuffering = false
+                    playerError = "Jellyfin session unavailable."
+                    return@LaunchedEffect
+                }
+
+                val resolvedUrl: String
+                val resolvedSessionId: String?
+                val resolvedSourceId: String
+                if (effectiveProfile.isHls) {
+                    val negotiated = withContext(Dispatchers.IO) {
+                        JellyfinClient.requestHlsPlayback(
+                            session = sess,
+                            item = currentJf,
+                            maxBitrate = effectiveProfile.bitrate,
+                            audioStreamIndex = selectedServerAudioIndex
+                        )
+                    }
+                    resolvedUrl = negotiated.url
+                    resolvedSessionId = negotiated.playSessionId
+                    resolvedSourceId = negotiated.mediaSourceId
+                } else {
+                    resolvedSessionId = null
+                    resolvedSourceId = currentJf.primaryMediaSource?.id?.takeIf { it.isNotBlank() } ?: currentJf.id
+                    val candidates = JellyfinClient.directStreamUrls(sess, currentJf)
+                    val chosen = candidates.firstOrNull()
+                    if (chosen == null) {
+                        isBuffering = false
+                        playerError = "No playable Jellyfin stream URL available."
+                        return@LaunchedEffect
+                    }
+                    activeDirectEndpointLabel = chosen.first
+                    resolvedUrl = chosen.second
+                }
+
+                activePlaySessionId = resolvedSessionId
+                activeMediaSourceId = resolvedSourceId
+                val extSubs = buildList {
+                    val subIdx = selectedExternalSubIndex
+                    if (subIdx != null) {
+                        val subTrack = currentJf.subtitleStreams.firstOrNull { it.index == subIdx }
+                        val subUrl = JellyfinClient.subtitleVttUrl(sess, currentJf, subIdx)
+                        add(subUrl to (subTrack?.displayTitle ?: "Subtitles"))
+                    }
+                }
+                ctrl.loadMedia(
+                    url = resolvedUrl,
+                    headers = JellyfinClient.httpHeaders(sess),
+                    startPositionMs = resumeTarget,
+                    externalSubtitles = extSubs,
+                    preferences = playbackPreferences,
+                    speed = playbackSpeed,
+                    resizeModeIndex = resizeModeIndex,
+                    subtitleDelayMs = subtitleOffsetMs
+                )
+
+                runCatching {
+                    val service = JellyfinClient.createService(sess.serverUrl)
+                    service.reportPlaybackStart(
+                        JellyfinClient.authHeader(sess.deviceId, sess.accessToken),
+                        PlaybackProgressPayload(
+                            itemId = currentJf.id,
+                            mediaSourceId = resolvedSourceId,
+                            positionTicks = resumeTarget * 10_000L,
+                            isPaused = false,
+                            playMethod = if (effectiveProfile.isHls) "Transcode" else "DirectStream",
+                            playSessionId = resolvedSessionId
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    // Sync live MPV playback state, tracks, telemetry, and TV frame-rate matching into shared PlayerScreen UI
+    LaunchedEffect(isUsingMpv, mpvState) {
+        if (!isUsingMpv) return@LaunchedEffect
+        isBuffering = mpvState.isBuffering
+        isPlaying = mpvState.isPlaying
+        mainActivity?.isPlayerActiveForPip = mpvState.isPlaying
+        if (!isScrubbing && mpvState.positionMs > 0L) {
+            positionMs = mpvState.positionMs
+        }
+        if (mpvState.positionMs > 0L) latestPositionRef.set(mpvState.positionMs)
+        if (mpvState.bufferedMs > 0L) bufferedMs = mpvState.bufferedMs
+        if (mpvState.durationMs > 0L) {
+            durationMs = mpvState.durationMs
+            latestDurationRef.set(mpvState.durationMs)
+        }
+        if (mpvState.isEnded && !isPlaybackEnded) {
+            if (sleepOption.endOfVideo) {
+                sleepEndedPlayback = true
+                mpvController?.pause()
+                sleepOption = SleepTimerOption.OFF
+            }
+            isPlaybackEnded = true
+            if (isTv) {
+                PlaybackPersistenceCoordinator.removeWatchNextAsync(context, initialItem.id)
+            }
+        }
+        if (!mpvState.errorMessage.isNullOrBlank()) {
+            playerError = mpvState.errorMessage
+            playerErrorDetail = "Engine: Built-in MPV"
+        }
+
+        val mt = mpvState.telemetry
+        if (mt.width > 0 && mt.height > 0) {
+            videoWidth = mt.width
+            videoHeight = mt.height
+            mainActivity?.activeVideoWidth = mt.width
+            mainActivity?.activeVideoHeight = mt.height
+        }
+        if (isTv && playbackPreferences.tvAutoFrameRate && matchedDisplayHz == null && mt.frameRate > 15f) {
+            val appliedHz = TvFrameRateMatcher.matchFrameRate(activity, mt.frameRate)
+            if (appliedHz != null) {
+                matchedDisplayHz = appliedHz
+                toastLabel = String.format("Display matched: %.2f Hz", appliedHz)
+            }
+        }
+        val finalRes = if (mt.width > 0 && mt.height > 0) {
+            resolutionLabelFor(mt.width, mt.height)
+        } else {
+            initialItem.resolutionLabel.orEmpty()
+        }
+        val finalHdr = mt.hdrTag.ifBlank { initialItem.hdrLabel.orEmpty() }
+        val finalAudio = mt.audioCodec.ifBlank { initialItem.audioLabel.orEmpty() }
+        telemetry = LiveMediaTelemetry(
+            resolutionTag = finalRes,
+            dimensionsText = if (mt.width > 0 && mt.height > 0) "${mt.width} × ${mt.height}" else "",
+            hdrTag = if (mt.isToneMapped && finalHdr.isNotBlank()) "$finalHdr (Tone-Mapped)" else finalHdr,
+            videoCodec = mt.videoCodec,
+            frameRate = if (mt.frameRate > 0f) String.format("%.2f fps", mt.frameRate) else "",
+            videoBitrate = if (mt.videoBitrateBps > 0L) String.format("%.1f Mbps", mt.videoBitrateBps / 1_000_000f) else "",
+            audioCodec = finalAudio,
+            audioChannels = mt.audioChannels,
+            activeSubtitle = mt.activeSubtitleLabel
+        )
+        embeddedAudioTracks = mpvState.audioTracks.map { t ->
+            EmbeddedTrackOption(
+                group = null,
+                trackIndex = t.id,
+                label = t.label,
+                selected = t.selected,
+                mpvTrackId = t.id
+            )
+        }
+        embeddedSubtitleTracks = mpvState.subtitleTracks.map { t ->
+            EmbeddedTrackOption(
+                group = null,
+                trackIndex = t.id,
+                label = t.label,
+                selected = t.selected,
+                mpvTrackId = t.id
+            )
+        }
+        if (isSmb && (finalRes.isNotBlank() || finalHdr.isNotBlank() || finalAudio.isNotBlank())) {
+            scope.launch(Dispatchers.IO) {
+                smbDb.updateTechSpecs(
+                    itemId = initialItem.id,
+                    resolution = finalRes.takeIf { it.isNotBlank() },
+                    hdrFormat = finalHdr.takeIf { it.isNotBlank() },
+                    audioFormat = finalAudio.takeIf { it.isNotBlank() }
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(mpvController, playbackSpeed) {
+        mpvController?.setSpeed(playbackSpeed)
+    }
+
+    LaunchedEffect(mpvController, subtitleOffsetMs) {
+        mpvController?.setSubtitleDelayMs(subtitleOffsetMs)
+    }
+
+    LaunchedEffect(mpvController, resizeModeIndex) {
+        mpvController?.setResizeMode(resizeModeIndex)
+    }
+
+    LaunchedEffect(mpvController, playbackPreferences) {
+        mpvController?.applyPreferences(playbackPreferences)
+    }
+
+    // Load Offline Local File, SMB2/SMB3 stream, OR Jellyfin Direct / Server-Negotiated HLS stream (ExoPlayer)
     LaunchedEffect(
         exoPlayer,
+        isUsingMpv,
         initialItem.id,
         effectiveProfile,
         hlsAudioKey,
@@ -739,13 +1212,15 @@ fun PlayerScreen(
         directEndpointStage,
         retryCounter
     ) {
+        if (isUsingMpv) return@LaunchedEffect
+
         val isEpisodeSwitch = lastLoadedItemId != initialItem.id
         lastLoadedItemId = initialItem.id
         if (isEpisodeSwitch) {
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
-            exoPlayer.playWhenReady = true
         }
+        exoPlayer.playWhenReady = true
 
         playerError = null
         playerErrorDetail = null
@@ -973,7 +1448,7 @@ fun PlayerScreen(
         while (sleepEndMs > 0L) {
             val leftMs = sleepEndMs - System.currentTimeMillis()
             if (leftMs <= 0L) {
-                exoPlayer.pause()
+                pauseActivePlayer()
                 sleepOption = SleepTimerOption.OFF
                 sleepEndMs = 0L
                 sleepRemainingMin = 0
@@ -985,29 +1460,33 @@ fun PlayerScreen(
         }
     }
 
-    // Live 400ms scrubber updater + 10s Jellyfin OR local SMB watch progress saving
-    LaunchedEffect(exoPlayer, initialItem.id) {
+    // Live 400ms scrubber updater + 10s Jellyfin OR local SMB watch progress saving (both ExoPlayer & MPV)
+    LaunchedEffect(exoPlayer, isUsingMpv, initialItem.id) {
         var ticks = 0
         while (true) {
             delay(400)
-            val livePos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            if (!isScrubbing) {
-                positionMs = livePos
+            val livePos = currentActivePositionMs()
+            val liveDur = currentActiveDurationMs()
+            val livePlaying = isActivePlaying()
+            if (!isUsingMpv) {
+                if (!isScrubbing) {
+                    positionMs = livePos
+                }
+                if (livePos > 0L) latestPositionRef.set(livePos)
+                bufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                if (liveDur > 0L) {
+                    durationMs = liveDur
+                    latestDurationRef.set(liveDur)
+                }
+                isPlaying = livePlaying
+                mainActivity?.isPlayerActiveForPip = livePlaying
             }
-            if (livePos > 0L) latestPositionRef.set(livePos)
-            bufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-            if (exoPlayer.duration > 0L) {
-                durationMs = exoPlayer.duration
-                latestDurationRef.set(exoPlayer.duration)
-            }
-            isPlaying = exoPlayer.isPlaying
-            mainActivity?.isPlayerActiveForPip = exoPlayer.isPlaying
             volumeFraction = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxMusicVol.toFloat()
 
             ticks++
             if (ticks >= 25 && livePos > 0L) {
                 ticks = 0
-                val curDur = exoPlayer.duration.coerceAtLeast(durationMs)
+                val curDur = liveDur.coerceAtLeast(durationMs)
                 if (isOffline) {
                     OfflineDownloadManager.updateOfflinePosition(context, initialItem.id, livePos, curDur)
                 } else if (isSmb) {
@@ -1024,7 +1503,7 @@ fun PlayerScreen(
                                 itemId = currentJf.id,
                                 mediaSourceId = activeMediaSourceId ?: currentJf.primaryMediaSource?.id?.takeIf { it.isNotBlank() } ?: currentJf.id,
                                 positionTicks = livePos * 10_000L,
-                                isPaused = !exoPlayer.isPlaying,
+                                isPaused = !livePlaying,
                                 playMethod = if (effectiveProfile.isHls) "Transcode" else "DirectStream",
                                 playSessionId = activePlaySessionId
                             )
@@ -1156,11 +1635,27 @@ fun PlayerScreen(
                                         }
                                     }
                                     if (DisplayHdrCapabilitiesHelper.isDolbyVisionProfile5(fmt.codecs) &&
-                                        latestFallbackDvToHevc &&
                                         !latestDetectedDvProfile5
                                     ) {
                                         detectedDvProfile5 = true
-                                        toastLabel = "Dolby Vision Profile 5 detected — using native decoder"
+                                        if (!displaySupportsDv &&
+                                            latestPlaybackPreferences.playerEngineMode.equals("auto", ignoreCase = true) &&
+                                            !latestMpvFallbackTriggered
+                                        ) {
+                                            switchToBuiltInMpv("Dolby Vision Profile 5 GPU tone-mapping")
+                                            return
+                                        } else if (latestFallbackDvToHevc) {
+                                            toastLabel = "Dolby Vision Profile 5 detected — using native decoder"
+                                        }
+                                    }
+                                    if ((isSmb || isOffline) &&
+                                        detectedHdr.isNotBlank() &&
+                                        !displayHdrCaps.supportsAnyHdr &&
+                                        latestPlaybackPreferences.playerEngineMode.equals("auto", ignoreCase = true) &&
+                                        !latestMpvFallbackTriggered
+                                    ) {
+                                        switchToBuiltInMpv("On-device HDR→SDR GPU tone-mapping")
+                                        return
                                     }
                                     if (fmt.bitrate > 0) {
                                         vBitrate = String.format("%.1f Mbps", fmt.bitrate / 1_000_000f)
@@ -1312,6 +1807,17 @@ fun PlayerScreen(
                     return
                 }
 
+                // Smart Auto seamless handoff to Built-in MPV on unsupported codecs, containers, or decoders
+                if (PlayerEngineRouter.shouldAutoFallbackOnExoError(
+                        enginePreference = latestPlaybackPreferences.playerEngineMode,
+                        errorCode = error.errorCode,
+                        alreadyTriedMpv = latestMpvFallbackTriggered
+                    )
+                ) {
+                    switchToBuiltInMpv("Universal codec fallback")
+                    return
+                }
+
                 if (isDecoderIssue && !preferExtensionDecoders) {
                     preferExtensionDecoders = true
                     toastLabel = "Switched to FFmpeg compatibility mode"
@@ -1384,8 +1890,16 @@ fun PlayerScreen(
     // Reads THIS episode's own AtomicReference snapshots so switching E8 -> E9 flushes E8's exact stop/watched state.
     DisposableEffect(initialItem.id) {
         onDispose {
-            val livePos = runCatching { latestExoPlayer.currentPosition }.getOrDefault(0L)
-            val liveDur = runCatching { latestExoPlayer.duration }.getOrDefault(0L)
+            val livePos = if (latestIsUsingMpv) {
+                latestMpvController.get()?.currentPositionMs() ?: 0L
+            } else {
+                runCatching { latestExoPlayer.currentPosition }.getOrDefault(0L)
+            }
+            val liveDur = if (latestIsUsingMpv) {
+                latestMpvController.get()?.currentDurationMs() ?: 0L
+            } else {
+                runCatching { latestExoPlayer.duration }.getOrDefault(0L)
+            }
             val finalPos = maxOf(livePos, latestPositionRef.get()).coerceAtLeast(0L)
             val finalDur = maxOf(liveDur, latestDurationRef.get()).coerceAtLeast(0L)
             val currentJf = itemJfRef.get()
@@ -1464,7 +1978,7 @@ fun PlayerScreen(
         val seg = activeSkipSegment
         if (seg != null && seg.type == SkipSegmentType.INTRO && playbackPreferences.autoSkipIntro && !autoSkippedIntro) {
             autoSkippedIntro = true
-            exoPlayer.seekTo(seg.endMs)
+            seekActivePlayer(seg.endMs)
             positionMs = seg.endMs
             latestPositionRef.set(seg.endMs)
             toastLabel = "Skipped Intro"
@@ -1572,15 +2086,16 @@ fun PlayerScreen(
     }
 
     val hasActiveSub = selectedExternalSubIndex != null || embeddedSubtitleTracks.any { it.selected }
-    val qualityBadgeText = remember(telemetry.resolutionTag, telemetry.hdrTag, isOffline, isSmb, effectiveProfile, directPlayOnly) {
+    val qualityBadgeText = remember(telemetry.resolutionTag, telemetry.hdrTag, isOffline, isSmb, effectiveProfile, directPlayOnly, activeEngine) {
         val res = telemetry.resolutionTag.ifBlank { if (isSmb || isOffline) "HD" else "AUTO" }
-        val hdrShort = when (telemetry.hdrTag) {
-            "Dolby Vision" -> "DV"
-            "" -> null
-            else -> telemetry.hdrTag
+        val hdrShort = when {
+            telemetry.hdrTag.startsWith("Dolby Vision", ignoreCase = true) -> "DV"
+            telemetry.hdrTag.isBlank() -> null
+            else -> telemetry.hdrTag.substringBefore(" (")
         }
         val left = listOfNotNull(res, hdrShort).joinToString(" ")
         val mode = when {
+            activeEngine == ActivePlayerEngine.MPV -> "MPV"
             isOffline -> "OFFLINE"
             isSmb -> "DIRECT"
             directPlayOnly -> "DIRECT ONLY"
@@ -1589,10 +2104,46 @@ fun PlayerScreen(
         "$left  |  $mode"
     }
 
+    // Top-Right Cinema Format Badge (HDR / Dolby Vision + Atmos / TrueHD / DTS) shown briefly (~3.5s) on playback start
+    val activeCinemaBadge = remember(
+        telemetry.hdrTag,
+        telemetry.videoCodec,
+        telemetry.audioCodec,
+        initialItem.hdrLabel,
+        initialItem.audioLabel,
+        initialItem.smbRelativePath,
+        initialItem.localFilePath,
+        isUsingMpv,
+        mpvState.telemetry.isToneMapped
+    ) {
+        val fileHint = initialItem.smbRelativePath ?: initialItem.localFilePath ?: initialItem.name
+        CinemaFormatBadgeResolver.resolve(
+            hdrTag = telemetry.hdrTag.ifBlank { initialItem.hdrLabel },
+            videoCodec = telemetry.videoCodec,
+            audioCodec = telemetry.audioCodec,
+            audioHint = initialItem.audioLabel,
+            fileNameOrPath = fileHint,
+            isToneMapped = isUsingMpv && mpvState.telemetry.isToneMapped
+        )
+    }
+    var visibleCinemaBadge by remember(initialItem.id) { mutableStateOf<CinemaFormatBadge?>(null) }
+    var lastShownBadgeKey by remember(initialItem.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(initialItem.id, activeCinemaBadge.badgeKey, isBuffering, isPlaying) {
+        if (isBuffering || activeCinemaBadge.isEmpty) return@LaunchedEffect
+        if (activeCinemaBadge.badgeKey == lastShownBadgeKey) return@LaunchedEffect
+        // Brief settle delay so video & audio tracks coalesce into a single combined badge
+        delay(320L)
+        lastShownBadgeKey = activeCinemaBadge.badgeKey
+        visibleCinemaBadge = activeCinemaBadge
+        delay(3500L)
+        visibleCinemaBadge = null
+    }
+
     fun seekByDelta(deltaMs: Long) {
-        val target = (exoPlayer.currentPosition + deltaMs)
+        val target = (currentActivePositionMs() + deltaMs)
             .coerceIn(0L, durationMs.coerceAtLeast(1L))
-        exoPlayer.seekTo(target)
+        seekActivePlayer(target)
         positionMs = target
         latestPositionRef.set(target)
         seekBadgeOnLeft = deltaMs < 0L
@@ -1605,7 +2156,7 @@ fun PlayerScreen(
         scrubCommitJob = null
         if (!isScrubbing) return
         val target = scrubPositionMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
-        exoPlayer.seekTo(target)
+        seekActivePlayer(target)
         positionMs = target
         latestPositionRef.set(target)
         isScrubbing = false
@@ -1619,7 +2170,7 @@ fun PlayerScreen(
         val safeDur = durationMs.coerceAtLeast(1L)
         val now = System.currentTimeMillis()
         if (!isScrubbing) {
-            val base = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val base = currentActivePositionMs().coerceAtLeast(0L)
             scrubOriginMs = base
             scrubPositionMs = base
             isScrubbing = true
@@ -1661,19 +2212,19 @@ fun PlayerScreen(
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (keyEvent.key) {
                     Key.MediaPlayPause, Key.Spacebar -> {
-                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        toggleActivePlayPause()
                         showHud = true
                         hudInteractionTick++
                         true
                     }
                     Key.MediaPlay -> {
-                        exoPlayer.play()
+                        playActivePlayer()
                         showHud = true
                         hudInteractionTick++
                         true
                     }
                     Key.MediaPause -> {
-                        exoPlayer.pause()
+                        pauseActivePlayer()
                         showHud = true
                         hudInteractionTick++
                         true
@@ -1723,7 +2274,7 @@ fun PlayerScreen(
                             commitTvTimelineScrub()
                             true
                         } else if (!showHud && drawerTab == null && playerError == null) {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            toggleActivePlayPause()
                             showHud = true
                             hudInteractionTick++
                             true
@@ -1787,28 +2338,36 @@ fun PlayerScreen(
                 }
             }
     ) {
-        // Video Surface with live Subtitle Styling
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    resizeMode = currentResizeMode
-                    SubtitleStyleHelper.applyStyle(subtitleView, playbackPreferences)
-                }
-            },
-            update = { view ->
-                if (view.player !== exoPlayer) {
-                    view.player = exoPlayer
-                }
-                view.resizeMode = currentResizeMode
-                SubtitleStyleHelper.applyStyle(view.subtitleView, playbackPreferences)
-            },
-            onRelease = { view ->
-                view.player = null
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        // Video Surface — switches seamlessly between Media3 PlayerView and Built-in libmpv OpenGL ES SurfaceView
+        val activeMpv = mpvController
+        if (isUsingMpv && activeMpv != null) {
+            AndroidView(
+                factory = { ctx -> activeMpv.createSurfaceView(ctx) },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        player = exoPlayer
+                        useController = false
+                        resizeMode = currentResizeMode
+                        SubtitleStyleHelper.applyStyle(subtitleView, playbackPreferences)
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) {
+                        view.player = exoPlayer
+                    }
+                    view.resizeMode = currentResizeMode
+                    SubtitleStyleHelper.applyStyle(view.subtitleView, playbackPreferences)
+                },
+                onRelease = { view ->
+                    view.player = null
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // Fullscreen Touch Gesture Layer (phones & tablets only)
         if (!isInPipMode && !isTv) {
@@ -1879,6 +2438,13 @@ fun PlayerScreen(
             onApplyVolume = ::applyVolumeFraction
         )
 
+        PlayerCinemaFormatBadge(
+            badge = visibleCinemaBadge,
+            visible = visibleCinemaBadge != null && !isInPipMode && !isLocked && drawerTab == null && playerError == null,
+            showHud = showHud && playerError == null && !isInPipMode && !(isTv && drawerTab != null),
+            isTv = isTv
+        )
+
         PlayerCinemaHud(
             visible = showHud && playerError == null && !isInPipMode && !(isTv && drawerTab != null),
             isTv = isTv,
@@ -1943,7 +2509,7 @@ fun PlayerScreen(
             },
             onSeekByDelta = ::seekByDelta,
             onTogglePlayPause = {
-                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                toggleActivePlayPause()
                 hudInteractionTick++
             },
             onScrub = { nextMs ->
@@ -1955,7 +2521,7 @@ fun PlayerScreen(
                 hudInteractionTick++
             },
             onScrubEnd = { finalMs ->
-                exoPlayer.seekTo(finalMs)
+                seekActivePlayer(finalMs)
                 positionMs = finalMs
                 latestPositionRef.set(finalMs)
                 isScrubbing = false
@@ -1985,7 +2551,7 @@ fun PlayerScreen(
                 if (focused && showHud) hudInteractionTick++
             },
             onSkip = { seg ->
-                exoPlayer.seekTo(seg.endMs)
+                seekActivePlayer(seg.endMs)
                 positionMs = seg.endMs
                 latestPositionRef.set(seg.endMs)
                 skipPillFocused = false
@@ -2026,6 +2592,7 @@ fun PlayerScreen(
                 isHls = effectiveProfile.isHls,
                 directPlayOnly = directPlayOnly,
                 preferExtensionDecoders = preferExtensionDecoders,
+                isUsingMpvEngine = isUsingMpv,
                 canOpenExternalPlayer = true,
                 onRetry = {
                     autoRetryCount = 0
@@ -2033,6 +2600,9 @@ fun PlayerScreen(
                     playerError = null
                     playerErrorDetail = null
                     retryCounter++
+                },
+                onSwitchToMpv = {
+                    switchToBuiltInMpv("Manual recovery")
                 },
                 onSwitchDirectPlay = {
                     autoRetryCount = 0
@@ -2083,9 +2653,28 @@ fun PlayerScreen(
             playbackPreferences = playbackPreferences,
             matchedDisplayHz = matchedDisplayHz,
             displaySupportsDv = displaySupportsDv,
+            displayHdrCaps = displayHdrCaps,
             detectedDvProfile5 = detectedDvProfile5,
             hdmiAudioSummary = hdmiAudioSummary,
             activeCompressedPassthrough = activeCompressedPassthrough,
+            activeEngine = activeEngine,
+            activeEngineReason = activeEngineReason,
+            onSelectEngineMode = { modeKey ->
+                val curPos = currentActivePositionMs()
+                if (curPos > 0L) {
+                    latestPositionRef.set(curPos)
+                    positionMs = curPos
+                }
+                mpvFallbackTriggered = false
+                mpvFallbackReason = ""
+                onUpdatePreferences(playbackPreferences.copy(playerEngineMode = modeKey))
+                toastLabel = when (modeKey.lowercase()) {
+                    "mpv" -> "Playback Engine: Built-in MPV"
+                    "exoplayer" -> "Playback Engine: ExoPlayer"
+                    else -> "Playback Engine: Smart Auto"
+                }
+                drawerTab = null
+            },
             resizeLabels = resizeModes.map { it.second },
             resizeModeIndex = resizeModeIndex,
             chapters = chapters,
@@ -2094,10 +2683,16 @@ fun PlayerScreen(
             initialItem = initialItem,
             onDismiss = { drawerTab = null },
             onSelectEmbeddedAudio = { opt ->
-                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                    .buildUpon()
-                    .setOverrideForType(TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIndex))
-                    .build()
+                if (isUsingMpv) {
+                    opt.mpvTrackId?.let { mpvController?.selectAudioTrack(it) }
+                } else {
+                    opt.group?.let { grp ->
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, opt.trackIndex))
+                            .build()
+                    }
+                }
                 drawerTab = null
             },
             onSelectServerAudio = { trackIndex ->
@@ -2107,22 +2702,40 @@ fun PlayerScreen(
             },
             onDisableSubtitles = {
                 selectedExternalSubIndex = null
-                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                    .buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                    .build()
+                if (isUsingMpv) {
+                    mpvController?.disableSubtitles()
+                } else {
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .build()
+                }
                 drawerTab = null
             },
             onSelectEmbeddedSubtitle = { opt ->
                 selectedExternalSubIndex = null
-                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                    .buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                    .setOverrideForType(TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIndex))
-                    .build()
+                if (isUsingMpv) {
+                    opt.mpvTrackId?.let { mpvController?.selectSubtitleTrack(it) }
+                } else {
+                    opt.group?.let { grp ->
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, opt.trackIndex))
+                            .build()
+                    }
+                }
                 drawerTab = null
             },
             onSelectExternalSubtitle = { trackIndex ->
+                if (isUsingMpv && !isOffline && !isSmb && jellyfinSession != null) {
+                    val currentJf = jfItem ?: initialItem.jellyfinItem
+                    if (currentJf != null) {
+                        val subTrack = currentJf.subtitleStreams.firstOrNull { it.index == trackIndex }
+                        val subUrl = JellyfinClient.subtitleVttUrl(jellyfinSession, currentJf, trackIndex)
+                        mpvController?.addAndSelectExternalSubtitle(subUrl, subTrack?.displayTitle ?: "Subtitles")
+                    }
+                }
                 selectedExternalSubIndex = trackIndex
                 drawerTab = null
             },
@@ -2161,7 +2774,7 @@ fun PlayerScreen(
                 drawerTab = null
             },
             onSeekChapter = { target ->
-                exoPlayer.seekTo(target)
+                seekActivePlayer(target)
                 positionMs = target
                 latestPositionRef.set(target)
                 drawerTab = null

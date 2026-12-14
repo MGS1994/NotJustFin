@@ -143,6 +143,21 @@ class SmbProxyForegroundService : Service() {
             return url
         }
 
+        /**
+         * Registers an authenticated SMB file on the loopback HTTP/1.1 Range server for ReelFin's
+         * embedded libmpv player without showing an external-player notification.
+         */
+        fun registerInAppStream(
+            share: SmbShareConfig,
+            relativePath: String
+        ): String {
+            return SmbLoopbackProxyEngine.registerTarget(
+                share = share,
+                relativePath = relativePath,
+                onIdleShutdown = { SmbLoopbackProxyEngine.stopServer() }
+            )
+        }
+
         fun stopProxy(context: Context) {
             SmbLoopbackProxyEngine.stopServer()
             val stopIntent = Intent(context.applicationContext, SmbProxyForegroundService::class.java).apply {

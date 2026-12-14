@@ -947,6 +947,15 @@ fun PlaybackPreferencesDialog(
                     }
                 }
 
+                PrefSectionTitle("Playback Engine")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf("Smart Auto" to "auto", "ExoPlayer" to "exoplayer", "Built-in MPV" to "mpv").forEach { (lbl, mode) ->
+                        PrefChoiceChip(lbl, prefs.playerEngineMode.equals(mode, ignoreCase = true), Modifier.weight(1f)) {
+                            onUpdate(prefs.copy(playerEngineMode = mode))
+                        }
+                    }
+                }
+
                 PrefSectionTitle("Dolby Vision Fallback (Profile 7/8)")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     listOf("Auto" to "auto", "Force HDR10" to "hdr10", "Native DV" to "off").forEach { (lbl, mode) ->

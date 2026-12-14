@@ -53,10 +53,11 @@ internal enum class SleepTimerOption(
 }
 
 internal data class EmbeddedTrackOption(
-    val group: Tracks.Group,
-    val trackIndex: Int,
+    val group: Tracks.Group? = null,
+    val trackIndex: Int = 0,
     val label: String,
-    val selected: Boolean
+    val selected: Boolean,
+    val mpvTrackId: Int? = null
 )
 
 internal data class LiveMediaTelemetry(

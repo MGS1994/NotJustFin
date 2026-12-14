@@ -21,6 +21,10 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+        // Keep single universal APK lean (~35-42 MB) for 100% safe upgrades on real Android & Android TV devices
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     val ciKeystorePath = System.getenv("REELFIN_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
@@ -88,6 +92,9 @@ android {
             excludes += "/META-INF/LICENSE*"
             excludes += "/META-INF/NOTICE*"
         }
+        jniLibs {
+            pickFirsts += "**/libc++_shared.so"
+        }
     }
 }
 
@@ -126,6 +133,9 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.6.1+2")
+
+    // Embedded universal libmpv engine (FFmpeg + libplacebo HDR/DV tone-mapping + libass ASS/SSA)
+    implementation("dev.jdtech.mpv:libmpv:0.5.1")
 
     // Jellyfin + Networking + JSON
     implementation("com.squareup.retrofit2:retrofit:2.11.0")

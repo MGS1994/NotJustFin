@@ -10,6 +10,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -115,6 +118,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.reelfin.android.data.UnifiedMediaItem
+import com.reelfin.android.player.CinemaFormatBadge
+import com.reelfin.android.player.CinemaVideoBadge
 import com.reelfin.android.player.ScrubPreviewFrame
 import com.reelfin.android.player.SkipSegment
 import com.reelfin.android.tv.LocalIsTv
@@ -238,6 +243,116 @@ internal fun BoxScope.PlayerFloatingFeedback(
             fraction = volumeFraction,
             onDragFraction = onApplyVolume
         )
+    }
+}
+
+/**
+ * Authentic OLED TV / Cinema-style top-right format badge displayed briefly (~3.5s) when HDR,
+ * Dolby Vision, Atmos, TrueHD, or DTS playback begins, then fading out smoothly.
+ */
+@Composable
+internal fun BoxScope.PlayerCinemaFormatBadge(
+    badge: CinemaFormatBadge?,
+    visible: Boolean,
+    showHud: Boolean,
+    isTv: Boolean
+) {
+    val topPadding by animateDpAsState(
+        targetValue = when {
+            showHud && isTv -> 84.dp
+            showHud -> 64.dp
+            isTv -> 28.dp
+            else -> 18.dp
+        },
+        label = "cinemaBadgeTopPad"
+    )
+
+    AnimatedVisibility(
+        visible = visible && badge != null && !badge.isEmpty,
+        enter = fadeIn(animationSpec = tween(durationMillis = 360)) +
+            slideInVertically(animationSpec = tween(durationMillis = 360)) { -it / 3 },
+        exit = fadeOut(animationSpec = tween(durationMillis = 520)) +
+            slideOutVertically(animationSpec = tween(durationMillis = 520)) { -it / 4 },
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(
+                top = topPadding,
+                end = if (isTv) 34.dp else 20.dp
+            )
+    ) {
+        if (badge != null && !badge.isEmpty) {
+            val videoText = badge.videoDisplayText
+            val audioText = badge.audio?.label
+            val videoAccent = when (badge.video) {
+                CinemaVideoBadge.DOLBY_VISION -> Color(0xFFFFD166)
+                CinemaVideoBadge.HDR10_PLUS -> Color(0xFFF5A623)
+                CinemaVideoBadge.HDR10 -> Color(0xFFFBBF24)
+                CinemaVideoBadge.HLG -> Color(0xFF93C5FD)
+                null -> TextPrimary
+            }
+            val audioAccent = Color(0xFF67E8F9)
+
+            Surface(
+                color = Color(0xD90A0C12),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (badge.video != null) videoAccent.copy(alpha = 0.45f) else audioAccent.copy(alpha = 0.40f)
+                ),
+                shadowElevation = 10.dp
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(
+                        horizontal = if (isTv) 16.dp else 12.dp,
+                        vertical = if (isTv) 9.dp else 7.dp
+                    )
+                ) {
+                    if (!videoText.isNullOrBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isTv) 7.dp else 6.dp)
+                                    .clip(CircleShape)
+                                    .background(videoAccent)
+                            )
+                            Text(
+                                text = videoText,
+                                color = videoAccent,
+                                fontSize = if (isTv) 13.sp else 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 1.1.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (!videoText.isNullOrBlank() && !audioText.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(if (isTv) 14.dp else 12.dp)
+                                .background(Color.White.copy(alpha = 0.24f))
+                        )
+                    }
+
+                    if (!audioText.isNullOrBlank()) {
+                        Text(
+                            text = audioText,
+                            color = audioAccent,
+                            fontSize = if (isTv) 12.sp else 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.9.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1183,8 +1298,10 @@ internal fun PlayerErrorOverlay(
     isHls: Boolean,
     directPlayOnly: Boolean,
     preferExtensionDecoders: Boolean,
+    isUsingMpvEngine: Boolean = false,
     canOpenExternalPlayer: Boolean,
     onRetry: () -> Unit,
+    onSwitchToMpv: () -> Unit = {},
     onSwitchDirectPlay: () -> Unit,
     onEnableFfmpegMode: () -> Unit,
     onSwitchHls720: () -> Unit,
@@ -1214,7 +1331,7 @@ internal fun PlayerErrorOverlay(
             border = BorderStroke(1.dp, HairlineBorder),
             modifier = Modifier
                 .padding(24.dp)
-                .widthIn(max = 540.dp)
+                .widthIn(max = 560.dp)
         ) {
             Column(
                 modifier = Modifier.padding(24.dp),
@@ -1253,7 +1370,9 @@ internal fun PlayerErrorOverlay(
                             modifier = Modifier.focusRequester(retryFocusRequester),
                             onClick = onRetry
                         )
-                        if (!isOffline && !isSmb && isHls) {
+                        if (!isUsingMpvEngine) {
+                            TvPlayerPillButton(icon = null, label = "Built-in MPV", onClick = onSwitchToMpv)
+                        } else if (!isOffline && !isSmb && isHls) {
                             TvPlayerPillButton(icon = null, label = "Direct Play", onClick = onSwitchDirectPlay)
                         } else if (!preferExtensionDecoders) {
                             TvPlayerPillButton(icon = null, label = "FFmpeg Mode", onClick = onEnableFfmpegMode)
@@ -1269,7 +1388,11 @@ internal fun PlayerErrorOverlay(
                         ) {
                             Text("Retry", fontWeight = FontWeight.SemiBold)
                         }
-                        if (!isOffline && !isSmb && isHls) {
+                        if (!isUsingMpvEngine) {
+                            TextButton(onClick = onSwitchToMpv) {
+                                Text("Built-in MPV", color = CinemaAmber, fontWeight = FontWeight.SemiBold)
+                            }
+                        } else if (!isOffline && !isSmb && isHls) {
                             TextButton(onClick = onSwitchDirectPlay) {
                                 Text("Direct Play", color = CinemaAmber, fontWeight = FontWeight.SemiBold)
                             }

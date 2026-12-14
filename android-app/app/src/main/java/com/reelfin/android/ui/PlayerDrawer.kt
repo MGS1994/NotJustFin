@@ -64,6 +64,8 @@ import com.reelfin.android.data.ChapterInfo
 import com.reelfin.android.data.JellyfinItem
 import com.reelfin.android.data.PlaybackPreferences
 import com.reelfin.android.data.UnifiedMediaItem
+import com.reelfin.android.player.ActivePlayerEngine
+import com.reelfin.android.player.DisplayDynamicRangeCaps
 import com.reelfin.android.player.HdmiAudioCapabilitySummary
 import com.reelfin.android.tv.LocalIsTv
 import com.reelfin.android.ui.theme.CarbonElevated
@@ -103,9 +105,13 @@ internal fun PlayerSettingsDrawer(
     playbackPreferences: PlaybackPreferences,
     matchedDisplayHz: Float?,
     displaySupportsDv: Boolean = false,
+    displayHdrCaps: DisplayDynamicRangeCaps = DisplayDynamicRangeCaps(),
     detectedDvProfile5: Boolean = false,
     hdmiAudioSummary: HdmiAudioCapabilitySummary = HdmiAudioCapabilitySummary(emptyList(), false),
     activeCompressedPassthrough: Boolean = false,
+    activeEngine: ActivePlayerEngine = ActivePlayerEngine.EXOPLAYER,
+    activeEngineReason: String = "",
+    onSelectEngineMode: (String) -> Unit = {},
     resizeLabels: List<String>,
     resizeModeIndex: Int,
     chapters: List<ChapterInfo>,
@@ -454,6 +460,40 @@ internal fun PlayerSettingsDrawer(
                             }
 
                             PlayerDrawerTab.SETTINGS -> {
+                                item { DrawerSectionHeader("Playback Engine") }
+                                item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                        listOf(
+                                            "auto" to "Smart Auto",
+                                            "exoplayer" to "ExoPlayer",
+                                            "mpv" to "Built-in MPV"
+                                        ).forEach { (modeKey, lbl) ->
+                                            DrawerChipButton(
+                                                label = lbl,
+                                                selected = playbackPreferences.playerEngineMode.equals(modeKey, ignoreCase = true),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                onSelectEngineMode(modeKey)
+                                            }
+                                        }
+                                    }
+                                }
+                                item {
+                                    val engineDesc = buildString {
+                                        append("Active: ${activeEngine.displayName}")
+                                        if (activeEngineReason.isNotBlank()) {
+                                            append(" · $activeEngineReason")
+                                        }
+                                    }
+                                    Text(
+                                        text = engineDesc,
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                    )
+                                }
+
                                 item { DrawerSectionHeader("Dialogue Audio Boost") }
                                 item {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -669,13 +709,22 @@ internal fun PlayerSettingsDrawer(
                                         !effectiveProfile.isHls -> "Jellyfin (Direct · $activeDirectEndpointLabel)"
                                         else -> "Jellyfin (${effectiveProfile.shortLabel})"
                                     },
+                                    "Playback Engine" to buildString {
+                                        append(activeEngine.displayName)
+                                        if (activeEngineReason.isNotBlank()) append(" ($activeEngineReason)")
+                                    },
+                                    "Display HDR" to displayHdrCaps.summaryLine(),
                                     "Resolution" to listOf(telemetry.resolutionTag, telemetry.dimensionsText)
                                         .filter { it.isNotBlank() }
                                         .joinToString(" · ")
                                         .ifBlank { "Detecting..." },
                                     "Dynamic Range" to telemetry.hdrTag.ifBlank { "SDR" },
                                     "Video Codec" to telemetry.videoCodec,
-                                    "Decoder Mode" to if (preferExtensionDecoders) "FFmpeg Software Priority" else "Hardware + FFmpeg Fallback",
+                                    "Decoder Mode" to when {
+                                        activeEngine == ActivePlayerEngine.MPV -> "Built-in libmpv (MediaCodec + FFmpeg + libplacebo)"
+                                        preferExtensionDecoders -> "FFmpeg Software Priority"
+                                        else -> "Hardware + FFmpeg Fallback"
+                                    },
                                     telemetry.frameRate.takeIf { it.isNotBlank() }?.let { "Frame Rate" to it },
                                     matchedDisplayHz?.let { "TV Refresh Rate" to String.format("%.2f Hz", it) },
                                     telemetry.videoBitrate.takeIf { it.isNotBlank() }?.let { "Video Bitrate" to it },

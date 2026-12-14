@@ -44,6 +44,10 @@
 -dontwarn androidx.media3.decoder.ffmpeg.**
 -dontwarn org.jellyfin.media3.**
 
+# Keep embedded libmpv JNI bridge and native callback signatures (eventProperty, event, logMessage)
+-keep class dev.jdtech.mpv.** { *; }
+-dontwarn dev.jdtech.mpv.**
+
 # Keep SMBJ, MBassador event bus & BouncyCastle classes used via reflection for SMB2/SMB3 negotiation & auth
 -keep class com.hierynomus.** { *; }
 -keep class net.engio.mbassy.** { *; }
