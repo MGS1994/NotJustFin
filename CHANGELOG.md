@@ -2,6 +2,10 @@
 
 All notable updates to **ReelFin** are documented automatically on every GitHub release.
 
+## v0.28.0 (2026-12-14)
+
+- fix(player): improve player exit handling and window state cleanup (`661e5f8`)
+
 ## v0.27.0 (2026-12-14)
 
 - fix(player): enhance MPV stability and stream handling (`9d36d7a`)
