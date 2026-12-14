@@ -1,7 +1,7 @@
 {
   "name": "reelfin-android",
   "private": true,
-  "version": "0.26.0",
+  "version": "0.27.0",
   "type": "module",
   "scripts": {
     "build": "node .github/scripts/update-release-docs.mjs --dry-run",
