@@ -2,6 +2,10 @@
 
 All notable updates to **ReelFin** are documented automatically on every GitHub release.
 
+## v0.26.0 (2026-12-14)
+
+- fix(player): enhance MPV stability and SMB proxy streaming (`df1cd1b`)
+
 ## v0.25.0 (2026-12-14)
 
 - feat(player): integrate embedded libmpv engine and selection options (`3169f82`)
