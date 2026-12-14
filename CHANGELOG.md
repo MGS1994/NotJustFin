@@ -2,6 +2,10 @@
 
 All notable updates to **ReelFin** are documented automatically on every GitHub release.
 
+## v0.25.0 (2026-12-14)
+
+- feat(player): integrate embedded libmpv engine and selection options (`3169f82`)
+
 ## v0.24.0 (2026-12-13)
 
 - fix(player): update UI chip props and resolve media IDs correctly (`87f64e7`)
