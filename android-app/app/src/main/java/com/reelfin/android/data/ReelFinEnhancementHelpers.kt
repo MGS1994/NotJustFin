@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonParser
 import com.reelfin.android.smb.IndexedSmbFolder
 import com.reelfin.android.smb.SmbMediaRecord
 import java.io.File
@@ -251,12 +252,27 @@ object ReelFinBackupCodec {
 
     @Suppress("USELESS_ELVIS")
     fun decode(json: String): ReelFinBackupPayload {
-        val parsed = gson.fromJson(json, ReelFinBackupPayload::class.java)
-            ?: throw IllegalArgumentException("Empty or invalid backup file")
-        val appField: String? = parsed.app
-        require(appField.equals("ReelFin", ignoreCase = true) || parsed.schemaVersion >= 1) {
+        val trimmed = json.trim()
+        require(trimmed.isNotEmpty()) { "Empty backup file" }
+        val element = runCatching { JsonParser.parseString(trimmed) }
+            .getOrElse { throw IllegalArgumentException("Invalid JSON backup file", it) }
+        require(element != null && element.isJsonObject) {
+            "File is not a valid JSON object"
+        }
+        val rootObj = element.asJsonObject
+        val rawApp = rootObj.get("app")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.let { runCatching { it.asString }.getOrNull() }
+        val rawVersion = rootObj.get("schemaVersion")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.let { runCatching { it.asInt }.getOrNull() }
+            ?: 0
+        require(rawApp.equals("ReelFin", ignoreCase = true) && rawVersion >= 1) {
             "File is not a recognized ReelFin backup"
         }
+
+        val parsed = gson.fromJson(rootObj, ReelFinBackupPayload::class.java)
+            ?: throw IllegalArgumentException("Empty or invalid backup file")
         val rawPrefs: PlaybackPreferences = (parsed.playbackPreferences as PlaybackPreferences?) ?: PlaybackPreferences()
         val safePrefs = rawPrefs.copy(
             preferredAudioLanguage = (rawPrefs.preferredAudioLanguage as String?).orEmpty().ifBlank { "auto" },
@@ -269,8 +285,8 @@ object ReelFinBackupCodec {
             playerEngineMode = (rawPrefs.playerEngineMode as String?).orEmpty().ifBlank { "auto" }
         )
         return parsed.copy(
-            app = appField ?: "ReelFin",
-            schemaVersion = if (parsed.schemaVersion >= 1) parsed.schemaVersion else ReelFinBackupPayload.CURRENT_SCHEMA_VERSION,
+            app = rawApp ?: "ReelFin",
+            schemaVersion = rawVersion,
             playbackPreferences = safePrefs,
             seriesTrackPreferences = (parsed.seriesTrackPreferences as Map<String, SeriesTrackPreference>?) ?: emptyMap(),
             smbShares = (parsed.smbShares as List<SmbShareConfig>?) ?: emptyList(),
