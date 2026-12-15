@@ -112,6 +112,7 @@ import com.reelfin.android.smb.CachedSmbSubtitle
 import com.reelfin.android.smb.OpenMetadataClient
 import com.reelfin.android.smb.SmbCatalogDatabase
 import com.reelfin.android.smb.SmbClientManager
+import com.reelfin.android.notifications.PlaybackNotificationController
 import com.reelfin.android.smb.SmbDataSourceFactory
 import com.reelfin.android.smb.SmbMediaRecord
 import com.reelfin.android.tv.LocalIsTv
@@ -141,6 +142,9 @@ fun PlayerScreen(
     onPlayNext: ((UnifiedMediaItem) -> Unit)? = null,
     onPlaybackCompleted: (UnifiedMediaItem) -> Unit = {},
     onExternalPlaybackProgress: (UnifiedMediaItem, Long) -> Unit = { _, _ -> },
+    isCastAvailable: Boolean = false,
+    isCastConnected: Boolean = false,
+    onCastCurrentPlayback: (UnifiedMediaItem, Long) -> Unit = { _, _ -> },
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1988,10 +1992,13 @@ fun PlayerScreen(
             activeSkipSegment?.type == SkipSegmentType.OUTRO
         )
 
+    val playbackNotifRef = remember { AtomicReference<PlaybackNotificationController?>(null) }
+
     fun exitPlayerSafely() {
         if (exitRequested) return
         exitRequested = true
         mainActivity?.isPlayerActiveForPip = false
+        playbackNotifRef.getAndSet(null)?.release()
         // Snapshot live position/duration and stop/detach native surfaces BEFORE popping route or rotating
         val capPos = currentActivePositionMs()
         val capDur = currentActiveDurationMs()
@@ -2173,6 +2180,64 @@ fun PlayerScreen(
         seekBadgeOnLeft = deltaMs < 0L
         seekBadgeText = if (deltaMs < 0L) "-${skipBackSeconds}s" else "+${skipForwardSeconds}s"
         hudInteractionTick++
+    }
+
+    // Unified MediaStyle lock-screen & notification-shade playback controls for BOTH ExoPlayer & Built-in MPV
+    DisposableEffect(initialItem.id, isTv) {
+        if (isTv) {
+            onDispose {}
+        } else {
+            val controller = PlaybackNotificationController(
+                context = context,
+                isTv = false,
+                onTogglePlayPause = { toggleActivePlayPause() },
+                onRewind10s = { seekByDelta(-10_000L) },
+                onForward30s = { seekByDelta(30_000L) },
+                onSeekTo = { pos ->
+                    seekActivePlayer(pos)
+                    positionMs = pos
+                    latestPositionRef.set(pos)
+                },
+                onClosePlayer = { exitPlayerSafely() }
+            )
+            playbackNotifRef.set(controller)
+            val title = initialItem.seriesName?.takeIf { it.isNotBlank() } ?: initialItem.name
+            val subtitle = if (!initialItem.seriesName.isNullOrBlank()) {
+                listOfNotNull(
+                    if (initialItem.seasonNumber != null && initialItem.episodeNumber != null) {
+                        "S${initialItem.seasonNumber} E${initialItem.episodeNumber}"
+                    } else null,
+                    initialItem.name
+                ).joinToString(" · ")
+            } else {
+                listOfNotNull(initialItem.productionYear?.toString(), initialItem.origin.label).joinToString(" · ")
+            }
+            controller.updateMetadata(
+                title = title,
+                subtitle = subtitle,
+                artworkUrl = initialItem.posterUrl.ifBlank { initialItem.backdropUrl },
+                durationMs = durationMs.coerceAtLeast(initialItem.runtimeSeconds * 1000L)
+            )
+            onDispose {
+                if (playbackNotifRef.compareAndSet(controller, null)) {
+                    controller.release()
+                } else {
+                    controller.release()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(initialItem.id, isPlaying, isBuffering, positionMs, durationMs, playbackSpeed, exitRequested) {
+        if (!isTv && !exitRequested) {
+            playbackNotifRef.get()?.updatePlaybackState(
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                speed = playbackSpeed
+            )
+        }
     }
 
     fun commitTvTimelineScrub() {
@@ -2560,6 +2625,13 @@ fun PlayerScreen(
                 if (isScrubbing) commitTvTimelineScrub()
                 lastOpenedDrawerTab = tab
                 drawerTab = tab
+            },
+            isCastAvailable = isCastAvailable,
+            isCastConnected = isCastConnected,
+            onOpenCast = {
+                val handoffPos = currentActivePositionMs().coerceAtLeast(0L)
+                exitPlayerSafely()
+                onCastCurrentPlayback(initialItem, handoffPos)
             }
         )
 

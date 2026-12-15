@@ -35,6 +35,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
+import com.reelfin.android.cast.CastConnectionState
+import com.reelfin.android.cast.ReelFinCastManager
 import com.reelfin.android.data.AppSourceMode
 import com.reelfin.android.data.MediaOrigin
 import com.reelfin.android.data.OfflineDownloadManager
@@ -63,15 +68,68 @@ private sealed interface AppRoute {
 fun ReelFinApp(
     deepLinkPlayItemId: String? = null,
     onConsumeDeepLink: () -> Unit = {},
+    openDownloadsRequested: Boolean = false,
+    onConsumeOpenDownloads: () -> Unit = {},
+    openCastRemoteRequested: Boolean = false,
+    onConsumeOpenCastRemote: () -> Unit = {},
+    onRequestNotificationPermission: () -> Unit = {},
     vm: ReelFinViewModel = viewModel()
 ) {
     val context = LocalContext.current
     val isTv = LocalIsTv.current
     val state by vm.uiState.collectAsState()
     val offlineDownloads by vm.offlineDownloads.collectAsState()
+    val castState by ReelFinCastManager.state.collectAsState()
 
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showPreferencesDialog by remember { mutableStateOf(false) }
+    var showCastPicker by remember { mutableStateOf(false) }
+    var showCastRemote by remember { mutableStateOf(false) }
+    var pendingCastTitle by remember { mutableStateOf<String?>(null) }
+    var notificationPromptedOnce by remember { mutableStateOf(false) }
+
+    // Initialize Google Cast SDK safely on mobile/tablets (automatically disabled on Android TV & non-GMS devices)
+    LaunchedEffect(isTv) {
+        ReelFinCastManager.initialize(
+            context = context,
+            isTv = isTv,
+            onProgressSync = { item, posMs, _ ->
+                vm.reportExternalPlaybackProgress(item, posMs)
+            }
+        )
+    }
+
+    // Handle tapping a completed offline download notification
+    LaunchedEffect(openDownloadsRequested) {
+        if (openDownloadsRequested) {
+            vm.setShowDownloads(true)
+            onConsumeOpenDownloads()
+        }
+    }
+
+    // Handle tapping an active Cast notification
+    LaunchedEffect(openCastRemoteRequested, castState.connectionState) {
+        if (openCastRemoteRequested) {
+            if (castState.connectionState == CastConnectionState.CONNECTED) {
+                showCastRemote = true
+            } else if (castState.isCastAvailable) {
+                showCastPicker = true
+            }
+            onConsumeOpenCastRemote()
+        }
+    }
+
+    // Auto-open Expanded Cast Remote once a queued video starts loading on a newly connected Chromecast
+    LaunchedEffect(castState.connectionState, castState.activeItem?.id, castState.isLoadingMedia) {
+        if (castState.connectionState == CastConnectionState.CONNECTED &&
+            castState.activeItem != null &&
+            pendingCastTitle != null
+        ) {
+            pendingCastTitle = null
+            showCastPicker = false
+            showCastRemote = true
+        }
+    }
 
     // Keep Android TV & Google TV "Play Next" home screen row synced with Continue Watching & Next Up
     LaunchedEffect(isTv, state.resumeItems, state.nextUpItems) {
@@ -116,6 +174,41 @@ fun ReelFinApp(
     LaunchedEffect(isInPlayerRoute, isTv, activity) {
         if (!isInPlayerRoute) {
             restoreNonPlayerWindow(activity, isTv)
+        }
+    }
+
+    // Ask Android 13+ notification permission gracefully once the user reaches the main mobile library
+    LaunchedEffect(currentRoute is AppRoute.Main, isTv) {
+        if (!isTv && currentRoute is AppRoute.Main && !notificationPromptedOnce) {
+            notificationPromptedOnce = true
+            onRequestNotificationPermission()
+        }
+    }
+
+    fun openCastPickerOrRemote() {
+        onRequestNotificationPermission()
+        if (castState.connectionState == CastConnectionState.CONNECTED && castState.activeItem != null) {
+            showCastRemote = true
+        } else {
+            showCastPicker = true
+        }
+    }
+
+    fun castMediaItem(item: UnifiedMediaItem, startPositionMs: Long = item.playbackPositionSeconds * 1000L) {
+        onRequestNotificationPermission()
+        val offlineRec = OfflineDownloadManager.getCompletedDownload(item.id)
+        val castableItem = if (offlineRec != null) {
+            OfflineDownloadManager.toPlayableMediaItem(offlineRec)
+        } else {
+            item
+        }
+        if (castState.connectionState == CastConnectionState.CONNECTED) {
+            ReelFinCastManager.castMediaItem(context, castableItem, activeSession, startPositionMs)
+            showCastRemote = true
+        } else {
+            pendingCastTitle = castableItem.name
+            ReelFinCastManager.queuePendingItem(castableItem, activeSession, startPositionMs)
+            showCastPicker = true
         }
     }
 
@@ -199,6 +292,9 @@ fun ReelFinApp(
                 onPlayNext = vm::playNextEpisode,
                 onPlaybackCompleted = vm::completePlayback,
                 onExternalPlaybackProgress = vm::reportExternalPlaybackProgress,
+                isCastAvailable = !isTv && castState.isCastAvailable,
+                isCastConnected = castState.connectionState == CastConnectionState.CONNECTED,
+                onCastCurrentPlayback = { item, posMs -> castMediaItem(item, posMs) },
                 onBack = vm::exitPlayback
             )
 
@@ -214,28 +310,68 @@ fun ReelFinApp(
 
             AppRoute.Downloads -> {
                 BackHandler { vm.setShowDownloads(false) }
-                DownloadsScreen(
-                    downloads = offlineDownloads,
-                    onBack = { vm.setShowDownloads(false) },
-                    onPlayOffline = { rec -> vm.startPlayback(OfflineDownloadManager.toPlayableMediaItem(rec)) },
-                    onDeleteOrCancel = { id -> OfflineDownloadManager.cancelOrDeleteDownload(context, id) }
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    DownloadsScreen(
+                        downloads = offlineDownloads,
+                        onBack = { vm.setShowDownloads(false) },
+                        onPlayOffline = { rec -> vm.startPlayback(OfflineDownloadManager.toPlayableMediaItem(rec)) },
+                        onDeleteOrCancel = { id -> OfflineDownloadManager.cancelOrDeleteDownload(context, id) }
+                    )
+                    if (!isTv) {
+                        CastMiniControllerBar(
+                            castState = castState,
+                            onOpenRemote = {
+                                if (castState.activeItem != null) showCastRemote = true
+                                else showCastPicker = true
+                            },
+                            onTogglePlayPause = { ReelFinCastManager.togglePlayPause() },
+                            onDisconnect = { ReelFinCastManager.disconnect(stopCasting = true) },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(bottom = 14.dp)
+                        )
+                    }
+                }
             }
 
             is AppRoute.Detail -> {
                 BackHandler { vm.selectItem(null) }
-                DetailScreen(
-                    jellyfinSession = route.session,
-                    smbDb = vm.smbDb,
-                    initialItem = route.item,
-                    offlineDownloads = offlineDownloads,
-                    onStartDownload = { target -> OfflineDownloadManager.startDownload(context, target, route.session) },
-                    onCancelOrDeleteDownload = { id -> OfflineDownloadManager.cancelOrDeleteDownload(context, id) },
-                    onBack = { vm.selectItem(null) },
-                    onPlay = { itemToPlay, nextEp, fromStart -> vm.startPlayback(itemToPlay, nextEp, fromStart) },
-                    onExternalPlaybackProgress = vm::reportExternalPlaybackProgress,
-                    onMetadataUpdated = { vm.onSmbMetadataUpdated(route.item) }
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    DetailScreen(
+                        jellyfinSession = route.session,
+                        smbDb = vm.smbDb,
+                        initialItem = route.item,
+                        offlineDownloads = offlineDownloads,
+                        onStartDownload = { target ->
+                            onRequestNotificationPermission()
+                            OfflineDownloadManager.startDownload(context, target, route.session)
+                        },
+                        onCancelOrDeleteDownload = { id -> OfflineDownloadManager.cancelOrDeleteDownload(context, id) },
+                        onBack = { vm.selectItem(null) },
+                        onPlay = { itemToPlay, nextEp, fromStart -> vm.startPlayback(itemToPlay, nextEp, fromStart) },
+                        onExternalPlaybackProgress = vm::reportExternalPlaybackProgress,
+                        castState = castState,
+                        onOpenCastPicker = ::openCastPickerOrRemote,
+                        onCastItem = { target -> castMediaItem(target) },
+                        onMetadataUpdated = { vm.onSmbMetadataUpdated(route.item) }
+                    )
+                    if (!isTv) {
+                        CastMiniControllerBar(
+                            castState = castState,
+                            onOpenRemote = {
+                                if (castState.activeItem != null) showCastRemote = true
+                                else showCastPicker = true
+                            },
+                            onTogglePlayPause = { ReelFinCastManager.togglePlayPause() },
+                            onDisconnect = { ReelFinCastManager.disconnect(stopCasting = true) },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(bottom = 14.dp)
+                        )
+                    }
+                }
             }
 
             is AppRoute.Main -> {
@@ -333,6 +469,8 @@ fun ReelFinApp(
                                             }
                                         },
                                         onOpenAccount = { showSettingsDialog = true },
+                                        castState = castState,
+                                        onOpenCastPicker = ::openCastPickerOrRemote,
                                         railFocusRequester = if (isTv) railFocusRequester else null,
                                         contentFocusRequester = if (isTv) contentFocusRequester else null
                                     )
@@ -365,6 +503,8 @@ fun ReelFinApp(
                                         onSelect = vm::selectItem,
                                         onOpenDownloads = { vm.setShowDownloads(true) },
                                         onOpenAccount = { showSettingsDialog = true },
+                                        castState = castState,
+                                        onOpenCastPicker = ::openCastPickerOrRemote,
                                         railFocusRequester = if (isTv) railFocusRequester else null,
                                         contentFocusRequester = if (isTv) contentFocusRequester else null
                                     )
@@ -373,6 +513,19 @@ fun ReelFinApp(
                         }
 
                         if (!isTv) {
+                            CastMiniControllerBar(
+                                castState = castState,
+                                onOpenRemote = {
+                                    if (castState.activeItem != null) showCastRemote = true
+                                    else showCastPicker = true
+                                },
+                                onTogglePlayPause = { ReelFinCastManager.togglePlayPause() },
+                                onDisconnect = { ReelFinCastManager.disconnect(stopCasting = true) },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(bottom = 86.dp)
+                            )
                             FloatingGlassDock(
                                 destinations = dockDestinations,
                                 selectedId = state.activeTab.id,
@@ -478,6 +631,42 @@ fun ReelFinApp(
             onPrimaryAction = { vm.downloadOrInstallUpdate(context) },
             onBypassSignatureInstall = { vm.bypassSignatureAndInstall(context) },
             onDismiss = vm::dismissUpdateDialog
+        )
+    }
+
+    if (!isTv && showCastPicker && castState.isCastAvailable) {
+        CastDevicePickerSheet(
+            castState = castState,
+            pendingTitle = pendingCastTitle,
+            onSelectDevice = { routeId -> ReelFinCastManager.selectDevice(routeId) },
+            onOpenRemote = { showCastRemote = true },
+            onDisconnect = {
+                pendingCastTitle = null
+                ReelFinCastManager.disconnect(stopCasting = true)
+            },
+            onDismiss = { showCastPicker = false }
+        )
+    }
+
+    if (!isTv && showCastRemote && castState.isCastAvailable) {
+        CastExpandedRemoteSheet(
+            castState = castState,
+            onResumeOnPhone = {
+                val activeCast = castState.activeItem
+                val resumeMs = ReelFinCastManager.currentPositionMs()
+                ReelFinCastManager.disconnect(stopCasting = true)
+                if (activeCast != null) {
+                    val resumeItem = activeCast.copy(
+                        playbackPositionSeconds = (resumeMs / 1000L).coerceAtLeast(0L)
+                    )
+                    vm.startPlayback(resumeItem, startFromBeginning = false)
+                }
+            },
+            onStopCasting = {
+                pendingCastTitle = null
+                ReelFinCastManager.disconnect(stopCasting = true)
+            },
+            onDismiss = { showCastRemote = false }
         )
     }
 }

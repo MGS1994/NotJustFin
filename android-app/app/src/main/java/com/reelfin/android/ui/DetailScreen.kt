@@ -77,6 +77,10 @@ import com.reelfin.android.smb.OfflineDownloadRecord
 import com.reelfin.android.smb.SmbCatalogDatabase
 import com.reelfin.android.smb.SmbLibraryScraper
 import com.reelfin.android.tv.LocalIsTv
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
+import com.reelfin.android.cast.CastConnectionState
+import com.reelfin.android.cast.CastUiState
 import com.reelfin.android.ui.theme.CarbonElevated
 import com.reelfin.android.ui.theme.CarbonSurface
 import com.reelfin.android.ui.theme.ElectricCyan
@@ -103,6 +107,9 @@ internal fun DetailScreen(
     onBack: () -> Unit,
     onPlay: (UnifiedMediaItem, UnifiedMediaItem?, Boolean) -> Unit,
     onExternalPlaybackProgress: (UnifiedMediaItem, Long) -> Unit = { _, _ -> },
+    castState: CastUiState = CastUiState(),
+    onOpenCastPicker: () -> Unit = {},
+    onCastItem: (UnifiedMediaItem) -> Unit = {},
     onMetadataUpdated: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1278,6 +1285,28 @@ internal fun DetailScreen(
                             )
                         }
 
+                        if (castState.isCastAvailable) {
+                            Spacer(Modifier.height(10.dp))
+                            val isConnected = castState.connectionState == CastConnectionState.CONNECTED
+                            val castTarget = if (item.type == "Series") {
+                                episodes.firstOrNull { !it.isPlayed } ?: episodes.firstOrNull()
+                            } else {
+                                item
+                            }
+                            ExpressiveFocusButton(
+                                text = if (isConnected) {
+                                    "Cast to ${castState.connectedDeviceName ?: "TV"}"
+                                } else {
+                                    "Cast to Chromecast"
+                                },
+                                icon = if (isConnected) Icons.Default.CastConnected else Icons.Default.Cast,
+                                enabled = castTarget != null,
+                                primary = false,
+                                onClick = { castTarget?.let(onCastItem) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
                         Spacer(Modifier.height(10.dp))
                         ExpressiveFocusButton(
                             text = "Open in External Player",
@@ -1603,6 +1632,15 @@ internal fun DetailScreen(
                     .statusBarsPadding()
                     .padding(16.dp)
                     .align(Alignment.TopStart)
+            )
+
+            CastHeaderIconButton(
+                castState = castState,
+                onClick = onOpenCastPicker,
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(16.dp)
+                    .align(Alignment.TopEnd)
             )
 
             externalStatusNote?.let { note ->

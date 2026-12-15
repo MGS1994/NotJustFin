@@ -50,6 +50,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Brightness6
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.Fullscreen
@@ -127,6 +129,7 @@ import com.reelfin.android.tv.LocalIsTv
 import com.reelfin.android.ui.theme.CarbonElevated
 import com.reelfin.android.ui.theme.CarbonSurface
 import com.reelfin.android.ui.theme.CinemaAmber
+import com.reelfin.android.ui.theme.ElectricCyan
 import com.reelfin.android.ui.theme.FocusHaloWhite
 import com.reelfin.android.ui.theme.GlassSurface
 import com.reelfin.android.ui.theme.HairlineBorder
@@ -655,7 +658,10 @@ internal fun PlayerCinemaHud(
     onScrub: (Long) -> Unit,
     onScrubEnd: (Long) -> Unit,
     onToggleElapsedTime: () -> Unit,
-    onOpenDrawer: (PlayerDrawerTab) -> Unit
+    onOpenDrawer: (PlayerDrawerTab) -> Unit,
+    isCastAvailable: Boolean = false,
+    isCastConnected: Boolean = false,
+    onOpenCast: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val backFocusRequester = remember { FocusRequester() }
@@ -803,6 +809,14 @@ internal fun PlayerCinemaHud(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!isTv) {
+                            if (isCastAvailable) {
+                                MinimalHudIconButton(
+                                    icon = if (isCastConnected) Icons.Default.CastConnected else Icons.Default.Cast,
+                                    contentDescription = if (isCastConnected) "Chromecast connected" else "Cast to Chromecast",
+                                    tint = if (isCastConnected) ElectricCyan else Color.White,
+                                    onClick = onOpenCast
+                                )
+                            }
                             MinimalHudIconButton(
                                 icon = Icons.Default.Lock,
                                 contentDescription = "Lock screen",

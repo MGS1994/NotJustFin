@@ -155,6 +155,11 @@ dependencies {
     // Android TV & Google TV Play Next / Watch Next home screen channel provider
     implementation("androidx.tvprovider:tvprovider:1.0.0")
 
+    // Unified MediaStyle lock-screen notifications (ExoPlayer + Built-in MPV) & Google Cast / Chromecast
+    implementation("androidx.media:media:1.7.0")
+    implementation("com.google.android.gms:play-services-cast-framework:22.1.0")
+    implementation("androidx.mediarouter:mediarouter:1.8.0")
+
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

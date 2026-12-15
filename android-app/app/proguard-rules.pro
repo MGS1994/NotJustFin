@@ -48,6 +48,16 @@
 -keep class dev.jdtech.mpv.** { *; }
 -dontwarn dev.jdtech.mpv.**
 
+# Keep Google Cast OptionsProvider (instantiated via manifest reflection), Cast SDK, MediaRouter & MediaStyle
+-keep class com.reelfin.android.cast.ReelFinCastOptionsProvider { *; }
+-keep class com.google.android.gms.cast.** { *; }
+-keep class androidx.mediarouter.** { *; }
+-keep class androidx.media.** { *; }
+-keep class android.support.v4.media.** { *; }
+-dontwarn com.google.android.gms.cast.**
+-dontwarn androidx.mediarouter.**
+-dontwarn androidx.media.**
+
 # Keep SMBJ, MBassador event bus & BouncyCastle classes used via reflection for SMB2/SMB3 negotiation & auth
 -keep class com.hierynomus.** { *; }
 -keep class net.engio.mbassy.** { *; }

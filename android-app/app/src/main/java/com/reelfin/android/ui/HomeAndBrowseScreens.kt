@@ -86,6 +86,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.reelfin.android.cast.CastUiState
 import com.reelfin.android.data.UnifiedMediaItem
 import com.reelfin.android.smb.SmbScrapeProgress
 import com.reelfin.android.tv.LocalIsTv
@@ -282,6 +283,8 @@ internal fun HomeScreen(
     onOpenDownloads: () -> Unit,
     onRefresh: () -> Unit,
     onOpenAccount: () -> Unit,
+    castState: CastUiState = CastUiState(),
+    onOpenCastPicker: () -> Unit = {},
     railFocusRequester: FocusRequester? = null,
     contentFocusRequester: FocusRequester? = null
 ) {
@@ -973,6 +976,10 @@ internal fun HomeScreen(
                     letterSpacing = (-0.5).sp
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CastHeaderIconButton(
+                        castState = castState,
+                        onClick = onOpenCastPicker
+                    )
                     Box {
                         GlassIconButton(
                             icon = Icons.Default.Download,
@@ -1233,6 +1240,8 @@ internal fun BrowseScreen(
     onSelect: (UnifiedMediaItem) -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenAccount: () -> Unit,
+    castState: CastUiState = CastUiState(),
+    onOpenCastPicker: () -> Unit = {},
     railFocusRequester: FocusRequester? = null,
     contentFocusRequester: FocusRequester? = null
 ) {
@@ -1331,6 +1340,10 @@ internal fun BrowseScreen(
             }
             if (!isTv) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CastHeaderIconButton(
+                        castState = castState,
+                        onClick = onOpenCastPicker
+                    )
                     GlassIconButton(
                         icon = Icons.Default.Download,
                         contentDescription = "Offline downloads",

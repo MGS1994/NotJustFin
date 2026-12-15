@@ -8,6 +8,8 @@ import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.smbj.share.DiskShare
+import com.reelfin.android.notifications.DownloadForegroundService
+import com.reelfin.android.notifications.ReelFinNotificationHelper
 import com.reelfin.android.smb.OfflineDownloadRecord
 import com.reelfin.android.smb.SmbCatalogDatabase
 import com.reelfin.android.smb.SmbClientManager
@@ -205,6 +207,7 @@ object OfflineDownloadManager {
 
         val db = SmbCatalogDatabase.getInstance(appContext)
         updateState(db, initial)
+        DownloadForegroundService.sync(appContext)
 
         val job = scope.launch {
             try {
@@ -447,6 +450,19 @@ object OfflineDownloadManager {
                     errorMessage = null
                 )
                 updateState(db, finished)
+                val epTag = if (finished.seasonNumber != null && finished.episodeNumber != null) {
+                    "S${finished.seasonNumber}E${finished.episodeNumber}"
+                } else null
+                ReelFinNotificationHelper.postDownloadResultNotification(
+                    context = appContext,
+                    itemId = finished.itemId,
+                    title = finished.seriesName?.takeIf { it.isNotBlank() } ?: finished.title,
+                    subtitle = if (!finished.seriesName.isNullOrBlank()) {
+                        listOfNotNull(epTag, finished.title).joinToString(" · ")
+                    } else null,
+                    success = true,
+                    detailText = formatBytes(finished.downloadedBytes.coerceAtLeast(targetFile.length()))
+                )
             } catch (_: CancellationException) {
                 runCatching { tempFile.delete() }
             } catch (err: Throwable) {
@@ -456,8 +472,17 @@ object OfflineDownloadManager {
                     errorMessage = err.message?.take(120) ?: "Download failed"
                 )
                 updateState(db, failed)
+                ReelFinNotificationHelper.postDownloadResultNotification(
+                    context = appContext,
+                    itemId = failed.itemId,
+                    title = failed.seriesName?.takeIf { it.isNotBlank() } ?: failed.title,
+                    subtitle = if (!failed.seriesName.isNullOrBlank()) failed.title else null,
+                    success = false,
+                    detailText = failed.errorMessage ?: "Download failed"
+                )
             } finally {
                 activeJobs.remove(item.id)
+                DownloadForegroundService.sync(appContext)
             }
         }
         activeJobs[item.id] = job
@@ -471,6 +496,7 @@ object OfflineDownloadManager {
             removed = current[itemId]
             current - itemId
         }
+        DownloadForegroundService.sync(appContext)
 
         scope.launch {
             val db = SmbCatalogDatabase.getInstance(appContext)

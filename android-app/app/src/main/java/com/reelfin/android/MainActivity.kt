@@ -1,5 +1,6 @@
 package com.reelfin.android
 
+import android.Manifest
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.res.Configuration
@@ -11,6 +12,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +22,7 @@ import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.reelfin.android.data.JellyfinClient
+import com.reelfin.android.notifications.ReelFinNotificationHelper
 import com.reelfin.android.tv.LocalIsTv
 import com.reelfin.android.tv.isAndroidTvDevice
 import com.reelfin.android.ui.ReelFinApp
@@ -38,15 +41,26 @@ class MainActivity : ComponentActivity() {
     var pendingDeepLinkItemId by mutableStateOf<String?>(null)
         private set
 
+    var pendingOpenDownloads by mutableStateOf(false)
+        private set
+
+    var pendingOpenCastRemote by mutableStateOf(false)
+        private set
+
     var isPlayerActiveForPip: Boolean = false
     var activeVideoWidth: Int = 16
     var activeVideoHeight: Int = 9
     private var isTvDevice: Boolean = false
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* Permission result handled gracefully by ReelFinNotificationHelper checks */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         isTvDevice = isAndroidTvDevice(applicationContext)
-        extractPlayDeepLink(intent)
+        ReelFinNotificationHelper.ensureChannels(applicationContext)
+        extractIncomingIntentExtras(intent)
 
         // True edge-to-edge transparent dark system bars for modern immersive hero artwork
         enableEdgeToEdge(
@@ -84,7 +98,12 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(LocalIsTv provides isTvDevice) {
                     ReelFinApp(
                         deepLinkPlayItemId = pendingDeepLinkItemId,
-                        onConsumeDeepLink = { pendingDeepLinkItemId = null }
+                        onConsumeDeepLink = { pendingDeepLinkItemId = null },
+                        openDownloadsRequested = pendingOpenDownloads,
+                        onConsumeOpenDownloads = { pendingOpenDownloads = false },
+                        openCastRemoteRequested = pendingOpenCastRemote,
+                        onConsumeOpenCastRemote = { pendingOpenCastRemote = false },
+                        onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded
                     )
                 }
             }
@@ -94,11 +113,29 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        extractPlayDeepLink(intent)
+        extractIncomingIntentExtras(intent)
     }
 
-    private fun extractPlayDeepLink(intent: Intent?) {
-        val data = intent?.data ?: return
+    fun requestNotificationPermissionIfNeeded() {
+        if (isTvDevice) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !ReelFinNotificationHelper.hasNotificationPermission(this)
+        ) {
+            runCatching {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    private fun extractIncomingIntentExtras(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(ReelFinNotificationHelper.EXTRA_OPEN_DOWNLOADS, false)) {
+            pendingOpenDownloads = true
+        }
+        if (intent.getBooleanExtra(ReelFinNotificationHelper.EXTRA_OPEN_CAST_REMOTE, false)) {
+            pendingOpenCastRemote = true
+        }
+        val data = intent.data ?: return
         if (data.scheme.equals("reelfin", ignoreCase = true) &&
             data.host.equals("play", ignoreCase = true)
         ) {
