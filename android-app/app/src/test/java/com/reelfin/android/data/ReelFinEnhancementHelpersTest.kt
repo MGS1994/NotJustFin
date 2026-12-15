@@ -219,7 +219,7 @@ class ReelFinEnhancementHelpersTest {
                 fileName = "Heat.mkv",
                 title = "Heat",
                 mediaType = "Movie",
-                playbackPositionSeconds = 640L
+                positionMs = 640_000L
             )
         )
 
@@ -231,7 +231,7 @@ class ReelFinEnhancementHelpersTest {
         assertTrue(decodedRedacted.playbackPreferences.downloadWifiOnly)
         assertTrue(decodedRedacted.playbackPreferences.autoDeleteWatchedDownloads)
         assertEquals("jpn", decodedRedacted.seriesTrackPreferences["jf:show-1"]?.audioLanguage)
-        assertEquals(640L, decodedRedacted.smbMediaRecords.first().playbackPositionSeconds)
+        assertEquals(640_000L, decodedRedacted.smbMediaRecords.first().positionMs)
 
         val withPwJson = ReelFinBackupCodec.encode(prefs, seriesPrefs, shares, folders, records, includeSmbPasswords = true)
         val decodedWithPw = ReelFinBackupCodec.decode(withPwJson)
