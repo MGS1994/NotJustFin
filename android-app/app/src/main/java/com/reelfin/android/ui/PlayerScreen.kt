@@ -2311,8 +2311,8 @@ fun PlayerScreen(
         isLoadingEpisodes = true
         episodesError = null
         try {
-            val api = JellyfinClient.api(session.serverUrl)
-            val auth = JellyfinClient.authHeader(session.accessToken)
+            val api = JellyfinClient.createService(session.serverUrl)
+            val auth = JellyfinClient.authHeader(session.deviceId, session.accessToken)
             var currentJf = jfItem ?: initialItem.jellyfinItem
             var resolvedSeriesId = currentJf?.seriesId?.takeIf { it.isNotBlank() }
                 ?: initialItem.seriesId?.takeIf { it.isNotBlank() }
@@ -2328,7 +2328,8 @@ fun PlayerScreen(
                 resolvedSeasonId = hydrated.seasonId?.takeIf { it.isNotBlank() }
             }
 
-            if (resolvedSeriesId.isNullOrBlank()) {
+            val finalSeriesId = resolvedSeriesId?.takeIf { it.isNotBlank() }
+            if (finalSeriesId == null) {
                 episodesError = "Series information unavailable"
                 return@LaunchedEffect
             }
@@ -2337,7 +2338,7 @@ fun PlayerScreen(
             var matchedSeasonIdByNumber: String? = null
             if (seasonsList.isEmpty() || forceRefresh) {
                 val seasonsResp = withContext(Dispatchers.IO) {
-                    api.getSeriesSeasons(auth, resolvedSeriesId, session.userId)
+                    api.getSeriesSeasons(auth, finalSeriesId, session.userId)
                 }
                 val rawSeasons = seasonsResp.items
                 matchedSeasonIdByNumber = rawSeasons.firstOrNull { s ->
@@ -2377,7 +2378,7 @@ fun PlayerScreen(
                 val epResp = withContext(Dispatchers.IO) {
                     api.getSeriesEpisodes(
                         authHeader = auth,
-                        seriesId = resolvedSeriesId,
+                        seriesId = finalSeriesId,
                         userId = session.userId,
                         seasonId = desiredSeasonKey.takeUnless { it == "__ALL__" }
                     )
