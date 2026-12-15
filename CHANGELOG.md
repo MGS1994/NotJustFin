@@ -2,6 +2,11 @@
 
 All notable updates to **ReelFin** are documented automatically on every GitHub release.
 
+## v0.30.0 (2026-12-15)
+
+- fix(player): update Jellyfin API client initialization and auth header (`87dad8b`)
+- feat(player): add episodes drawer tab and overlay button (`a024850`)
+
 ## v0.29.0 (2026-12-15)
 
 - feat(cast, notifications): add Google Cast and MediaStyle notifications (`17e00f5`)
