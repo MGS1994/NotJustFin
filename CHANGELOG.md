@@ -2,6 +2,12 @@
 
 All notable updates to **ReelFin** are documented automatically on every GitHub release.
 
+## v0.31.0 (2026-12-15)
+
+- fix(backup): validate JSON structure and app schema during decode (`6bc70d9`)
+- test: Update SMB media record position unit test for milliseconds (`7a453a7`)
+- feat: add similar items API, download wifi controls, and subtitle options (`4cda9fb`)
+
 ## v0.30.0 (2026-12-15)
 
 - fix(player): update Jellyfin API client initialization and auth header (`87dad8b`)

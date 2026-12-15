@@ -1,5 +1,5 @@
 <!-- AUTO_VERSION_START -->
-# ReelFin (v0.30.0)
+# ReelFin (v0.31.0)
 <!-- AUTO_VERSION_END -->
 
 [![Latest Release](https://img.shields.io/github/v/release/MGS1994/Reelfin?style=flat-square&color=f59e0b&label=Release)](https://github.com/MGS1994/Reelfin/releases/latest)
@@ -8,7 +8,7 @@
 ![Android TV & Google TV](https://img.shields.io/badge/Android%20TV%20%26%20Google%20TV-Leanback%20%7C%20Play%20Next-f59e0b?style=flat-square&logo=android&logoColor=white)
 
 <!-- AUTO_DESCRIPTION_START -->
-A modern, fluid **Jellyfin** & **Nova-style SMB** cinema streaming client (**v0.30.0**) built natively for **Android, Android TV & Google TV** (Kotlin, Jetpack Compose, Media3 ExoPlayer + Jellyfin FFmpeg all-codec decoder + SMB2/SMB3).
+A modern, fluid **Jellyfin** & **Nova-style SMB** cinema streaming client (**v0.31.0**) built natively for **Android, Android TV & Google TV** (Kotlin, Jetpack Compose, Media3 ExoPlayer + Jellyfin FFmpeg all-codec decoder + SMB2/SMB3).
 <!-- AUTO_DESCRIPTION_END -->
 
 ---
@@ -16,7 +16,7 @@ A modern, fluid **Jellyfin** & **Nova-style SMB** cinema streaming client (**v0.
 ## Download
 
 <!-- AUTO_DOWNLOAD_START -->
-- **Latest Universal APK (v0.30.0)**: [Download ReelFin-v0.30.0.apk](https://github.com/MGS1994/Reelfin/releases/download/v0.30.0/ReelFin-v0.30.0.apk) _(Android Phones, Tablets, Android TV & Google TV)_
+- **Latest Universal APK (v0.31.0)**: [Download ReelFin-v0.31.0.apk](https://github.com/MGS1994/Reelfin/releases/download/v0.31.0/ReelFin-v0.31.0.apk) _(Android Phones, Tablets, Android TV & Google TV)_
 - **All Releases & History**: [View GitHub Releases](https://github.com/MGS1994/Reelfin/releases)
 <!-- AUTO_DOWNLOAD_END -->
 
@@ -27,11 +27,12 @@ A modern, fluid **Jellyfin** & **Nova-style SMB** cinema streaming client (**v0.
 ## Latest Release Notes
 
 <!-- AUTO_RELEASE_NOTES_START -->
-### v0.30.0 (2026-12-15)
-- fix(player): update Jellyfin API client initialization and auth header (`87dad8b`)
-- feat(player): add episodes drawer tab and overlay button (`a024850`)
+### v0.31.0 (2026-12-15)
+- fix(backup): validate JSON structure and app schema during decode (`6bc70d9`)
+- test: Update SMB media record position unit test for milliseconds (`7a453a7`)
+- feat: add similar items API, download wifi controls, and subtitle options (`4cda9fb`)
 
-_Latest update: fix(player): update Jellyfin API client initialization and auth header. See [CHANGELOG.md](CHANGELOG.md) for full release history._
+_Latest update: fix(backup): validate JSON structure and app schema during decode. See [CHANGELOG.md](CHANGELOG.md) for full release history._
 <!-- AUTO_RELEASE_NOTES_END -->
 
 ---
