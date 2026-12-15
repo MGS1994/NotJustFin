@@ -2,6 +2,10 @@
 
 All notable updates to **ReelFin** are documented automatically on every GitHub release.
 
+## v0.29.0 (2026-12-15)
+
+- feat(cast, notifications): add Google Cast and MediaStyle notifications (`17e00f5`)
+
 ## v0.28.0 (2026-12-14)
 
 - fix(player): improve player exit handling and window state cleanup (`661e5f8`)
