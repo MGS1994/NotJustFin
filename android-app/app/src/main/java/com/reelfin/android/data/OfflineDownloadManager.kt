@@ -153,6 +153,49 @@ object OfflineDownloadManager {
         )
     }
 
+    /**
+     * Starts a download after checking the optional Wi-Fi-only preference.
+     * Returns null on success or a user-facing message if blocked.
+     */
+    fun startDownloadChecked(
+        context: Context,
+        item: UnifiedMediaItem,
+        jellyfinSession: ServerSession?,
+        wifiOnly: Boolean
+    ): String? {
+        if (wifiOnly && !NetworkConnectivityHelper.isWifiOrEthernetConnected(context)) {
+            return "Wi-Fi Only Downloads is enabled. Connect to Wi-Fi to download."
+        }
+        startDownload(context, item, jellyfinSession)
+        return null
+    }
+
+    /**
+     * Enqueues all non-downloaded episodes of a season into the offline download manager.
+     * Returns Pair(enqueuedCount, errorMessageOrNull).
+     */
+    fun startSeasonDownloads(
+        context: Context,
+        episodes: List<UnifiedMediaItem>,
+        jellyfinSession: ServerSession?,
+        wifiOnly: Boolean
+    ): Pair<Int, String?> {
+        if (wifiOnly && !NetworkConnectivityHelper.isWifiOrEthernetConnected(context)) {
+            return 0 to "Wi-Fi Only Downloads is enabled. Connect to Wi-Fi to download this season."
+        }
+        val toQueue = episodes.filter { ep ->
+            val existing = _downloads.value[ep.id]
+            existing == null || existing.status == OfflineDownloadRecord.STATUS_FAILED
+        }
+        if (toQueue.isEmpty()) {
+            return 0 to "All episodes in this season are already downloaded or downloading."
+        }
+        for (ep in toQueue) {
+            startDownload(context, ep, jellyfinSession)
+        }
+        return toQueue.size to null
+    }
+
     fun startDownload(
         context: Context,
         item: UnifiedMediaItem,

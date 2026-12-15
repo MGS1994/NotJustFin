@@ -108,6 +108,9 @@ class MpvPlayerController(
     private var pendingSubDelayMs: Long = 0L
 
     @Volatile
+    private var pendingAudioDelayMs: Long = 0L
+
+    @Volatile
     private var pendingPrefs: PlaybackPreferences = PlaybackPreferences()
 
     @Volatile
@@ -248,7 +251,8 @@ class MpvPlayerController(
         preferences: PlaybackPreferences = pendingPrefs,
         speed: Float = pendingSpeed,
         resizeModeIndex: Int = pendingResizeModeIndex,
-        subtitleDelayMs: Long = pendingSubDelayMs
+        subtitleDelayMs: Long = pendingSubDelayMs,
+        audioDelayMs: Long = pendingAudioDelayMs
     ) {
         pendingMediaUrl = url
         pendingHeaders = headers
@@ -258,6 +262,7 @@ class MpvPlayerController(
         pendingSpeed = speed
         pendingResizeModeIndex = resizeModeIndex
         pendingSubDelayMs = subtitleDelayMs
+        pendingAudioDelayMs = audioDelayMs
         pendingSeekApplied = false
         fileLoaded = false
         reachedEof = false
@@ -281,6 +286,7 @@ class MpvPlayerController(
             applyResizeModeLocked(resizeModeIndex)
             applySpeedLocked(speed)
             applySubtitleDelayLocked(subtitleDelayMs)
+            applyAudioDelayLocked(audioDelayMs)
             applyHeadersLocked(headers)
 
             // Attach an already-valid SurfaceView immediately if callback hasn't run yet
@@ -396,6 +402,19 @@ class MpvPlayerController(
         runCatching { MPVLib.setPropertyDouble("sub-delay", delayMs / 1000.0) }
     }
 
+    fun setAudioDelayMs(delayMs: Long) {
+        val clamped = delayMs.coerceIn(-2_000L, 2_000L)
+        pendingAudioDelayMs = clamped
+        synchronized(mpvLock) {
+            if (!initialized || destroyed) return
+            applyAudioDelayLocked(clamped)
+        }
+    }
+
+    private fun applyAudioDelayLocked(delayMs: Long) {
+        runCatching { MPVLib.setPropertyDouble("audio-delay", delayMs / 1000.0) }
+    }
+
     fun setResizeMode(resizeModeIndex: Int) {
         pendingResizeModeIndex = resizeModeIndex
         synchronized(mpvLock) {
@@ -448,10 +467,19 @@ class MpvPlayerController(
         }
         val scaledSize = (46.0 * prefs.subtitleSizeScale.coerceIn(0.75f, 1.6f)).toInt()
 
+        val (mpvFontName, mpvSubBold) = when (prefs.subtitleFontKey) {
+            "sans" -> "sans-serif" to "no"
+            "serif" -> "serif" to "no"
+            "mono" -> "monospace" to "no"
+            else -> "sans-serif" to "yes"
+        }
+
         runCatching { MPVLib.setPropertyString("sub-color", colorHex) }
         runCatching { MPVLib.setPropertyString("sub-back-color", backHex) }
         runCatching { MPVLib.setPropertyInt("sub-pos", subPos) }
         runCatching { MPVLib.setPropertyInt("sub-font-size", scaledSize) }
+        runCatching { MPVLib.setPropertyString("sub-font", mpvFontName) }
+        runCatching { MPVLib.setPropertyString("sub-bold", mpvSubBold) }
         runCatching {
             MPVLib.setPropertyString(
                 "sub-ass-override",
@@ -463,10 +491,14 @@ class MpvPlayerController(
         val targetVolume = (100.0 + gainDb * 8.33).coerceIn(100.0, 200.0)
         runCatching { MPVLib.setPropertyDouble("volume", targetVolume) }
         if (prefs.preferredAudioLanguage != "auto") {
-            runCatching { MPVLib.setPropertyString("alang", prefs.preferredAudioLanguage) }
+            val iso2 = LanguageCatalog.toIso2(prefs.preferredAudioLanguage)
+            val alangVal = listOfNotNull(prefs.preferredAudioLanguage, iso2).distinct().joinToString(",")
+            runCatching { MPVLib.setPropertyString("alang", alangVal) }
         }
         if (prefs.preferredSubtitleLanguage != "off") {
-            runCatching { MPVLib.setPropertyString("slang", prefs.preferredSubtitleLanguage) }
+            val iso2 = LanguageCatalog.toIso2(prefs.preferredSubtitleLanguage)
+            val slangVal = listOfNotNull(prefs.preferredSubtitleLanguage, iso2).distinct().joinToString(",")
+            runCatching { MPVLib.setPropertyString("slang", slangVal) }
         }
     }
 

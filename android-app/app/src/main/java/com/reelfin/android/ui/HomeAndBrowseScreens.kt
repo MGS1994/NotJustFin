@@ -42,9 +42,11 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -52,6 +54,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -87,11 +90,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reelfin.android.cast.CastUiState
+import com.reelfin.android.data.LibraryFilterEngine
+import com.reelfin.android.data.LibraryQuickFilter
 import com.reelfin.android.data.UnifiedMediaItem
 import com.reelfin.android.smb.SmbScrapeProgress
 import com.reelfin.android.tv.LocalIsTv
 import com.reelfin.android.ui.theme.CarbonElevated
 import com.reelfin.android.ui.theme.CarbonSurface
+import com.reelfin.android.ui.theme.CinemaAmber
 import com.reelfin.android.ui.theme.ElectricCyan
 import com.reelfin.android.ui.theme.ExpressiveIndigo
 import com.reelfin.android.ui.theme.ExpressiveIndigoContainer
@@ -193,7 +199,8 @@ internal fun OfflineStatusBanner(
     downloadBadgeCount: Int,
     onRetry: () -> Unit,
     onOpenDownloads: () -> Unit,
-    horizontalPad: androidx.compose.ui.unit.Dp
+    horizontalPad: androidx.compose.ui.unit.Dp,
+    title: String = "Showing cached library"
 ) {
     Surface(
         color = CarbonElevated.copy(alpha = 0.94f),
@@ -216,7 +223,7 @@ internal fun OfflineStatusBanner(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Showing cached library",
+                    text = title,
                     color = TextPrimary,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold
@@ -275,10 +282,14 @@ internal fun HomeScreen(
     collections: List<UnifiedMediaItem>,
     downloadBadgeCount: Int,
     isRefreshing: Boolean = false,
+    isOfflineNetwork: Boolean = false,
     loadError: String? = null,
     onSelect: (UnifiedMediaItem) -> Unit,
     onSelectCollection: (UnifiedMediaItem) -> Unit,
     onPlay: (UnifiedMediaItem) -> Unit,
+    onMarkContinueWatchingPlayed: (UnifiedMediaItem) -> Unit = {},
+    onRemoveFromContinueWatching: (UnifiedMediaItem) -> Unit = {},
+    onOpenParentSeries: (UnifiedMediaItem) -> Unit = {},
     onOpenFolders: () -> Unit,
     onOpenDownloads: () -> Unit,
     onRefresh: () -> Unit,
@@ -291,6 +302,7 @@ internal fun HomeScreen(
     val isTv = LocalIsTv.current
     val horizontalPad = if (isTv) 34.dp else 20.dp
     val posterWidth = if (isTv) 152.dp else 132.dp
+    var continueWatchingActionItem by remember { mutableStateOf<UnifiedMediaItem?>(null) }
     val featured = remember(libraryItems) { libraryItems.take(5) }
     val recentlyAdded = remember(libraryItems) {
         libraryItems.sortedByDescending { it.dateAddedMs }.take(15)
@@ -298,6 +310,31 @@ internal fun HomeScreen(
     val movies = remember(libraryItems) { libraryItems.filter { it.type == "Movie" } }
     val series = remember(libraryItems) { libraryItems.filter { it.type == "Series" } }
     val favorites = remember(libraryItems) { libraryItems.filter { it.isFavorite } }
+
+    continueWatchingActionItem?.let { actionItem ->
+        ContinueWatchingActionsDialog(
+            item = actionItem,
+            onPlay = {
+                continueWatchingActionItem = null
+                onPlay(actionItem)
+            },
+            onMarkWatched = {
+                continueWatchingActionItem = null
+                onMarkContinueWatchingPlayed(actionItem)
+            },
+            onRemoveFromContinueWatching = {
+                continueWatchingActionItem = null
+                onRemoveFromContinueWatching(actionItem)
+            },
+            onOpenSeries = if (actionItem.type.equals("Episode", ignoreCase = true)) {
+                {
+                    continueWatchingActionItem = null
+                    onOpenParentSeries(actionItem)
+                }
+            } else null,
+            onDismiss = { continueWatchingActionItem = null }
+        )
+    }
 
     // Empty SMB prompt (both TV and Mobile)
     if (libraryItems.isEmpty() && resumeItems.isEmpty() && hasSmb) {
@@ -548,10 +585,19 @@ internal fun HomeScreen(
                         }
                     }
 
-                    if (!loadError.isNullOrBlank()) {
+                    if (isOfflineNetwork || !loadError.isNullOrBlank()) {
                         item {
                             OfflineStatusBanner(
-                                message = loadError,
+                                title = if (isOfflineNetwork) "Offline Mode" else "Showing cached library",
+                                message = if (isOfflineNetwork) {
+                                    if (downloadBadgeCount > 0) {
+                                        "No network connection · $downloadBadgeCount offline download(s) ready"
+                                    } else {
+                                        "No network connection detected — check Wi-Fi or LAN"
+                                    }
+                                } else {
+                                    loadError.orEmpty()
+                                },
                                 downloadBadgeCount = downloadBadgeCount,
                                 onRetry = onRefresh,
                                 onOpenDownloads = onOpenDownloads,
@@ -572,6 +618,7 @@ internal fun HomeScreen(
                             LandscapeRow(
                                 items = resumeItems,
                                 onClick = onPlay,
+                                onQuickActions = { continueWatchingActionItem = it },
                                 onFocusedItem = {
                                     focusedItem = it
                                     focusedShelfLabel = "CONTINUE WATCHING"
@@ -822,10 +869,19 @@ internal fun HomeScreen(
                     item { Spacer(Modifier.statusBarsPadding().height(72.dp)) }
                 }
 
-                if (!loadError.isNullOrBlank()) {
+                if (isOfflineNetwork || !loadError.isNullOrBlank()) {
                     item {
                         OfflineStatusBanner(
-                            message = loadError,
+                            title = if (isOfflineNetwork) "Offline Mode" else "Showing cached library",
+                            message = if (isOfflineNetwork) {
+                                if (downloadBadgeCount > 0) {
+                                    "No network connection · $downloadBadgeCount offline download(s) ready"
+                                } else {
+                                    "No network connection detected — tap Retry when back online"
+                                }
+                            } else {
+                                loadError.orEmpty()
+                            },
                             downloadBadgeCount = downloadBadgeCount,
                             onRetry = onRefresh,
                             onOpenDownloads = onOpenDownloads,
@@ -852,7 +908,11 @@ internal fun HomeScreen(
             if (resumeItems.isNotEmpty()) {
                 item {
                     SectionTitle("Continue Watching")
-                    LandscapeRow(items = resumeItems, onClick = onPlay)
+                    LandscapeRow(
+                        items = resumeItems,
+                        onClick = onPlay,
+                        onQuickActions = { continueWatchingActionItem = it }
+                    )
                 }
             }
 
@@ -1233,7 +1293,9 @@ internal fun BrowseScreen(
     libraryItems: List<UnifiedMediaItem>,
     searchQuery: String,
     downloadBadgeCount: Int,
+    downloadedIds: Set<String> = emptySet(),
     isRefreshing: Boolean = false,
+    isOfflineNetwork: Boolean = false,
     loadError: String? = null,
     onRefresh: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
@@ -1249,6 +1311,7 @@ internal fun BrowseScreen(
     val horizontalPad = if (isTv) 34.dp else 20.dp
     var selectedGenre by remember(tab) { mutableStateOf("All") }
     var sortOption by remember(tab) { mutableStateOf(LibrarySortOption.NEWEST) }
+    var quickFilter by remember(tab) { mutableStateOf(LibraryQuickFilter.ALL) }
 
     val baseItems = remember(tab, libraryItems) {
         when (tab) {
@@ -1263,14 +1326,15 @@ internal fun BrowseScreen(
         listOf("All") + baseItems.flatMap { it.genres }.distinct().sorted().take(12)
     }
 
-    val filtered = remember(baseItems, selectedGenre, searchQuery, sortOption, tab) {
+    val filtered = remember(baseItems, selectedGenre, searchQuery, sortOption, quickFilter, downloadedIds, tab) {
         val matched = baseItems.filter { item ->
             val genreOk = selectedGenre == "All" || item.genres.contains(selectedGenre)
             val queryOk = searchQuery.isBlank() ||
                 item.name.contains(searchQuery, ignoreCase = true) ||
                 item.genres.any { it.contains(searchQuery, ignoreCase = true) }
             val unwatchedOk = sortOption != LibrarySortOption.UNWATCHED || !item.isPlayed
-            genreOk && queryOk && unwatchedOk
+            val quickOk = LibraryFilterEngine.matchesQuickFilter(item, quickFilter, downloadedIds)
+            genreOk && queryOk && unwatchedOk && quickOk
         }
         if (tab == NavTab.Movies || tab == NavTab.Series) {
             when (sortOption) {
@@ -1486,6 +1550,53 @@ internal fun BrowseScreen(
             }
         }
 
+        if (hasSortRow) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(bottom = 4.dp)
+            ) {
+                val quickOptions = if (isTv) {
+                    listOf(LibraryQuickFilter.ALL, LibraryQuickFilter.UHD_HDR, LibraryQuickFilter.UNWATCHED)
+                } else {
+                    LibraryQuickFilter.entries
+                }
+                itemsIndexed(quickOptions) { idx, qf ->
+                    val active = quickFilter == qf
+                    val chipShape = RoundedCornerShape(12.dp)
+                    Box(
+                        modifier = Modifier
+                            .focusProperties {
+                                if (idx == 0 && railFocusRequester != null) left = railFocusRequester
+                                up = firstSortFocus
+                                if (hasGenreRow) down = firstGenreFocus
+                                else if (filtered.isNotEmpty()) down = firstGridFocus
+                            }
+                            .bouncyClickable(
+                                scaleDown = 0.95f,
+                                focusShape = chipShape,
+                                focusScale = 1.05f
+                            ) { quickFilter = qf }
+                            .clip(chipShape)
+                            .background(if (active) CinemaAmber.copy(alpha = 0.2f) else CarbonSurface)
+                            .border(
+                                width = if (active) 1.5.dp else 1.dp,
+                                color = if (active) CinemaAmber.copy(alpha = 0.78f) else HairlineBorder,
+                                shape = chipShape
+                            )
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = qf.label,
+                            color = if (active) CinemaAmber else TextSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
         if (hasGenreRow) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 4.dp),
@@ -1529,9 +1640,14 @@ internal fun BrowseScreen(
             }
         }
 
-        if (!loadError.isNullOrBlank()) {
+        if (isOfflineNetwork || !loadError.isNullOrBlank()) {
             OfflineStatusBanner(
-                message = loadError,
+                title = if (isOfflineNetwork) "Offline Mode" else "Showing cached library",
+                message = if (isOfflineNetwork) {
+                    "No network connection — open Downloads for offline playback"
+                } else {
+                    loadError.orEmpty()
+                },
                 downloadBadgeCount = downloadBadgeCount,
                 onRetry = onRefresh,
                 onOpenDownloads = onOpenDownloads,
@@ -1620,6 +1736,7 @@ internal fun BrowseScreen(
 internal fun LandscapeRow(
     items: List<UnifiedMediaItem>,
     onClick: (UnifiedMediaItem) -> Unit,
+    onQuickActions: ((UnifiedMediaItem) -> Unit)? = null,
     onFocusedItem: ((UnifiedMediaItem) -> Unit)? = null,
     firstItemFocusRequester: FocusRequester? = null,
     leftRailFocusRequester: FocusRequester? = null
@@ -1642,6 +1759,20 @@ internal fun LandscapeRow(
                     .then(
                         if (idx == 0 && leftRailFocusRequester != null) {
                             Modifier.focusProperties { left = leftRailFocusRequester }
+                        } else Modifier
+                    )
+                    .then(
+                        if (isTv && onQuickActions != null) {
+                            Modifier.onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type == KeyEventType.KeyDown &&
+                                    (keyEvent.key == Key.Menu || keyEvent.key == Key.Info)
+                                ) {
+                                    onQuickActions(item)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                         } else Modifier
                     )
                     .bouncyClickable(
@@ -1673,6 +1804,25 @@ internal fun LandscapeRow(
                                 )
                             )
                     )
+                    if (!isTv && onQuickActions != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.6f))
+                                .clickable { onQuickActions(item) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "More options",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -1731,6 +1881,87 @@ internal fun LandscapeRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ContinueWatchingActionsDialog(
+    item: UnifiedMediaItem,
+    onPlay: () -> Unit,
+    onMarkWatched: () -> Unit,
+    onRemoveFromContinueWatching: () -> Unit,
+    onOpenSeries: (() -> Unit)?,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CarbonSurface,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Column {
+                Text(
+                    text = item.name,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = listOfNotNull(
+                    item.seriesName,
+                    if (item.seasonNumber != null && item.episodeNumber != null) {
+                        "S${item.seasonNumber} E${item.episodeNumber}"
+                    } else null
+                ).joinToString(" · ")
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ContinueWatchingActionRow("Resume Playback", CinemaAmber, onPlay)
+                if (onOpenSeries != null) {
+                    ContinueWatchingActionRow("Go to Series", ElectricCyan, onOpenSeries)
+                }
+                ContinueWatchingActionRow("Mark as Watched", TextPrimary, onMarkWatched)
+                ContinueWatchingActionRow("Remove from Continue Watching", Color(0xFFF87171), onRemoveFromContinueWatching)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = TextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun ContinueWatchingActionRow(
+    label: String,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Surface(
+        color = CarbonElevated,
+        shape = shape,
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .bouncyClickable(focusShape = shape, onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            color = accent,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+        )
     }
 }
 

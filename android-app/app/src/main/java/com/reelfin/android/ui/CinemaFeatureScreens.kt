@@ -987,6 +987,29 @@ fun PlaybackPreferencesDialog(
                         }
                     }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf("Bold" to "bold_sans", "Sans" to "sans", "Serif" to "serif", "Mono" to "mono").forEach { (lbl, key) ->
+                        PrefChoiceChip(lbl, prefs.subtitleFontKey == key, Modifier.weight(1f)) {
+                            onUpdate(prefs.copy(subtitleFontKey = key))
+                        }
+                    }
+                }
+
+                if (!isTv) {
+                    PrefSectionTitle("Offline Downloads")
+                    PrefToggleRow(
+                        title = "Wi-Fi Only Downloads",
+                        subtitle = "Block offline downloads on mobile cellular data",
+                        checked = prefs.downloadWifiOnly,
+                        onCheckedChange = { onUpdate(prefs.copy(downloadWifiOnly = it)) }
+                    )
+                    PrefToggleRow(
+                        title = "Auto-Delete Watched Downloads",
+                        subtitle = "Automatically free storage once an offline movie or episode finishes",
+                        checked = prefs.autoDeleteWatchedDownloads,
+                        onCheckedChange = { onUpdate(prefs.copy(autoDeleteWatchedDownloads = it)) }
+                    )
+                }
 
                 PrefToggleRow(
                     title = "Preserve Embedded ASS/SSA Styles",

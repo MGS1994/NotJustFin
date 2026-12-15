@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -32,9 +33,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,8 +90,12 @@ internal fun SourcesAndAccountDialog(
     onOpenPreferences: () -> Unit,
     onOpenDownloads: () -> Unit,
     onCheckOrOpenUpdate: () -> Unit,
+    backupStatusMessage: String? = null,
+    onExportBackup: ((includeSmbPasswords: Boolean) -> Unit)? = null,
+    onImportBackup: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    var includeSmbPasswords by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CarbonSurface,
@@ -302,6 +313,113 @@ internal fun SourcesAndAccountDialog(
                                     color = TextSecondary,
                                     fontSize = 11.sp
                                 )
+                            }
+                        }
+                    }
+                }
+
+                if (onExportBackup != null && onImportBackup != null) {
+                    Surface(
+                        color = CarbonElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.SettingsBackupRestore,
+                                    contentDescription = null,
+                                    tint = ElectricCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Backup & Restore (JSON)",
+                                        color = TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = backupStatusMessage ?: "SMB shares, watch history, track memory & preferences",
+                                        color = if (backupStatusMessage != null) ElectricCyan else TextSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (smbShareCount > 0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Include SMB passwords in export",
+                                        color = TextSecondary,
+                                        fontSize = 11.5.sp
+                                    )
+                                    Switch(
+                                        checked = includeSmbPasswords,
+                                        onCheckedChange = { includeSmbPasswords = it },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = ObsidianBg,
+                                            checkedTrackColor = CinemaAmber
+                                        )
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    color = ExpressiveIndigoContainer,
+                                    shape = RoundedCornerShape(9.dp),
+                                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .bouncyClickable(focusShape = RoundedCornerShape(9.dp)) {
+                                            onExportBackup(includeSmbPasswords)
+                                        }
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Export JSON",
+                                            color = ElectricCyan,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = CarbonSurface,
+                                    shape = RoundedCornerShape(9.dp),
+                                    border = BorderStroke(1.dp, HairlineBorder),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .bouncyClickable(focusShape = RoundedCornerShape(9.dp), onClick = onImportBackup)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Import JSON",
+                                            color = TextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

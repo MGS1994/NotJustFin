@@ -43,11 +43,14 @@ data class PlaybackPreferences(
     val subtitleSizeScale: Float = 1.0f,
     val subtitleColorKey: String = "white", // "white", "amber", "yellow", "cyan"
     val subtitleBgStyle: String = "frosted", // "none", "frosted", "solid"
+    val subtitleFontKey: String = "bold_sans", // "bold_sans", "sans", "serif", "mono"
     val subtitleBottomPadding: Float = 0.11f, // 0.06f (low), 0.11f (default), 0.18f (high)
     val dolbyVisionFallbackMode: String = "auto", // "auto", "hdr10", "off"
     val audioPassthroughMode: String = "auto", // "auto", "force", "pcm"
     val preserveEmbeddedAssStyles: Boolean = false,
-    val playerEngineMode: String = "auto" // "auto", "exoplayer", "mpv"
+    val playerEngineMode: String = "auto", // "auto", "exoplayer", "mpv"
+    val downloadWifiOnly: Boolean = false,
+    val autoDeleteWatchedDownloads: Boolean = false
 )
 
 class SessionManager(context: Context) {
@@ -225,6 +228,7 @@ class SessionManager(context: Context) {
                 preferredSubtitleLanguage = loaded.preferredSubtitleLanguage.ifNullOrBlank("off"),
                 subtitleColorKey = loaded.subtitleColorKey.ifNullOrBlank("white"),
                 subtitleBgStyle = loaded.subtitleBgStyle.ifNullOrBlank("frosted"),
+                subtitleFontKey = loaded.subtitleFontKey.ifNullOrBlank("bold_sans"),
                 dolbyVisionFallbackMode = loaded.dolbyVisionFallbackMode.ifNullOrBlank("auto"),
                 audioPassthroughMode = loaded.audioPassthroughMode.ifNullOrBlank("auto"),
                 playerEngineMode = loaded.playerEngineMode.ifNullOrBlank("auto")
@@ -265,6 +269,50 @@ class SessionManager(context: Context) {
         return updated
     }
 
+    // --- Per-Series Audio & Subtitle Track Memory ---
+
+    fun loadSeriesTrackPreferences(): Map<String, SeriesTrackPreference> {
+        val raw = prefs.getString(KEY_SERIES_TRACK_PREFS, null) ?: return emptyMap()
+        return runCatching {
+            val type = object : TypeToken<Map<String, SeriesTrackPreference>>() {}.type
+            gson.fromJson<Map<String, SeriesTrackPreference>>(raw, type) ?: emptyMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveSeriesTrackPreferences(map: Map<String, SeriesTrackPreference>) {
+        // Cap stored entries to keep encrypted SharedPreferences compact
+        val trimmed = if (map.size > 120) {
+            map.entries
+                .sortedByDescending { it.value.updatedMs }
+                .take(120)
+                .associate { it.key to it.value }
+        } else {
+            map
+        }
+        prefs.edit().putString(KEY_SERIES_TRACK_PREFS, gson.toJson(trimmed)).apply()
+    }
+
+    fun getSeriesTrackPreference(seriesKey: String): SeriesTrackPreference? {
+        if (seriesKey.isBlank()) return null
+        return loadSeriesTrackPreferences()[seriesKey]
+    }
+
+    fun updateSeriesTrackPreference(
+        seriesKey: String,
+        audioLanguage: String? = null,
+        subtitleLanguage: String? = null
+    ) {
+        if (seriesKey.isBlank()) return
+        val current = loadSeriesTrackPreferences().toMutableMap()
+        val prev = current[seriesKey] ?: SeriesTrackPreference()
+        current[seriesKey] = prev.copy(
+            audioLanguage = audioLanguage ?: prev.audioLanguage,
+            subtitleLanguage = subtitleLanguage ?: prev.subtitleLanguage,
+            updatedMs = System.currentTimeMillis()
+        )
+        saveSeriesTrackPreferences(current)
+    }
+
     companion object {
         private const val KEY_SOURCE_MODE = "app_source_mode"
         private const val KEY_SERVER_URL = "server_url"
@@ -279,5 +327,6 @@ class SessionManager(context: Context) {
         private const val KEY_SAVED_SESSIONS = "saved_jellyfin_sessions_json"
         private const val KEY_ACTIVE_PROFILE_KEY = "active_jellyfin_profile_key"
         private const val KEY_PLAYBACK_PREFS = "playback_preferences_json"
+        private const val KEY_SERIES_TRACK_PREFS = "series_track_preferences_json"
     }
 }

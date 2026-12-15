@@ -152,7 +152,11 @@ internal fun PlayerSettingsDrawer(
     episodesError: String? = null,
     onSelectEpisodeSeason: (String) -> Unit = {},
     onRetryLoadEpisodes: () -> Unit = {},
-    onSelectEpisode: (UnifiedMediaItem) -> Unit = {}
+    onSelectEpisode: (UnifiedMediaItem) -> Unit = {},
+    pickedLocalSubName: String? = null,
+    onPickLocalSubtitle: (() -> Unit)? = null,
+    audioOffsetMs: Long = 0L,
+    onUpdateAudioOffset: (Long) -> Unit = {}
 ) {
     val closeFocusRequester = remember { FocusRequester() }
     val tabFocusRequesters = remember { List(3) { FocusRequester() } }
@@ -411,6 +415,20 @@ internal fun PlayerSettingsDrawer(
                                             )
                                         }
                                     }
+                                    if (!isTv && onPickLocalSubtitle != null) {
+                                        item { DrawerSectionHeader("Local Subtitle File") }
+                                        item {
+                                            DrawerOptionRow(
+                                                label = if (!pickedLocalSubName.isNullOrBlank()) {
+                                                    "Local File: $pickedLocalSubName (Tap to change)"
+                                                } else {
+                                                    "Load Local Subtitle (.srt / .ass / .vtt)"
+                                                },
+                                                selected = !pickedLocalSubName.isNullOrBlank() && hasActiveSub && selectedExternalSubIndex == null,
+                                                onClick = onPickLocalSubtitle
+                                            )
+                                        }
+                                    }
                                 } else {
                                     item { DrawerSectionHeader("Subtitle Sync Delay") }
                                     item {
@@ -447,6 +465,21 @@ internal fun PlayerSettingsDrawer(
                                                 val active = kotlin.math.abs(playbackPreferences.subtitleSizeScale - scale) < 0.05f
                                                 DrawerChipButton(lbl, active, Modifier.weight(1f)) {
                                                     onUpdatePreferences(playbackPreferences.copy(subtitleSizeScale = scale))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    item { DrawerSectionHeader("Subtitle Font") }
+                                    item {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                            listOf(
+                                                "Bold" to "bold_sans",
+                                                "Sans" to "sans",
+                                                "Serif" to "serif",
+                                                "Mono" to "mono"
+                                            ).forEach { (lbl, key) ->
+                                                DrawerChipButton(lbl, playbackPreferences.subtitleFontKey == key, Modifier.weight(1f)) {
+                                                    onUpdatePreferences(playbackPreferences.copy(subtitleFontKey = key))
                                                 }
                                             }
                                         }
@@ -550,6 +583,46 @@ internal fun PlayerSettingsDrawer(
                                     item {
                                         Text(
                                             text = "Dialogue Boost & Speed (1.0x) are bypassed while HDMI bitstream passthrough is active.",
+                                            color = TextSecondary,
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+
+                                item { DrawerSectionHeader("Audio / Video Sync") }
+                                item {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(CarbonElevated.copy(alpha = 0.65f))
+                                            .padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        DrawerMiniPill("-50ms") {
+                                            onUpdateAudioOffset((audioOffsetMs - 50L).coerceIn(-2_000L, 2_000L))
+                                        }
+                                        Text(
+                                            text = if (audioOffsetMs == 0L) "0 ms" else String.format("%+d ms", audioOffsetMs),
+                                            color = if (audioOffsetMs != 0L) CinemaAmber else TextPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        DrawerMiniPill("+50ms") {
+                                            onUpdateAudioOffset((audioOffsetMs + 50L).coerceIn(-2_000L, 2_000L))
+                                        }
+                                        DrawerMiniPill("Reset", highlight = audioOffsetMs != 0L) {
+                                            onUpdateAudioOffset(0L)
+                                        }
+                                    }
+                                }
+                                if (activeEngine != ActivePlayerEngine.MPV) {
+                                    item {
+                                        Text(
+                                            text = "Live A/V sync offset requires Built-in MPV. Switch Playback Engine above to apply.",
                                             color = TextSecondary,
                                             fontSize = 11.sp,
                                             lineHeight = 15.sp,

@@ -377,6 +377,30 @@ class SmbCatalogDatabase(context: Context) :
         writableDatabase.delete("smb_media_items", "share_id = ?", arrayOf(shareId))
     }
 
+    @Synchronized
+    fun deleteMediaItemsByIds(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (id in ids) {
+                db.delete("smb_media_items", "id = ?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun clearPlaybackProgress(itemId: String) {
+        val values = ContentValues().apply {
+            put("position_ms", 0L)
+            put("last_played_ms", 0L)
+        }
+        writableDatabase.update("smb_media_items", values, "id = ?", arrayOf(itemId))
+    }
+
     private fun writeRecord(r: SmbMediaRecord) {
         val values = ContentValues().apply {
             put("id", r.id)

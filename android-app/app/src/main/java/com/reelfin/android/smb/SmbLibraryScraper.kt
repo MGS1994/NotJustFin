@@ -2,6 +2,7 @@ package com.reelfin.android.smb
 
 import android.content.Context
 import com.hierynomus.smbj.share.DiskShare
+import com.reelfin.android.data.SmbPruneDiff
 import com.reelfin.android.data.SmbShareConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -50,6 +51,10 @@ object SmbLibraryScraper {
                         )
 
                         val total = discovered.size
+                        val existingForShare = db.getAllMediaItems().filter { it.shareId == share.id }
+                        val existingByPath = existingForShare.associateBy {
+                            SmbPruneDiff.normalizePath(it.relativePath)
+                        }
                         val seriesMetaCache = mutableMapOf<String, ResolvedMediaMetadata?>()
                         var count = 0
 
@@ -63,6 +68,16 @@ object SmbLibraryScraper {
                                     currentLabel = video.name
                                 )
                             )
+
+                            val normPath = SmbPruneDiff.normalizePath(video.relativePath)
+                            val existingRec = existingByPath[normPath]
+                            if (existingRec != null &&
+                                !existingRec.posterUrl.isNullOrBlank() &&
+                                !existingRec.overview.isNullOrBlank()
+                            ) {
+                                // Incremental fast-path: skip redundant online scraping for already-matched files
+                                continue
+                            }
 
                             val parentName = SmbClientManager.parentPath(video.relativePath)
                                 .substringAfterLast('\\', "")
@@ -204,6 +219,18 @@ object SmbLibraryScraper {
                                 updatedMs = System.currentTimeMillis()
                             )
                             db.upsertMediaItem(record)
+                        }
+
+                        // Prune records in this indexed folder whose source files were deleted or moved on the NAS
+                        val discoveredPaths = discovered.map { it.first.relativePath }.toSet()
+                        val staleIds = SmbPruneDiff.findStaleRecordIds(
+                            existingRecords = existingForShare,
+                            shareId = share.id,
+                            folderPath = folder.folderPath,
+                            discoveredRelativePaths = discoveredPaths
+                        )
+                        if (staleIds.isNotEmpty()) {
+                            db.deleteMediaItemsByIds(staleIds)
                         }
 
                         db.upsertIndexedFolder(folder.copy(lastScannedMs = System.currentTimeMillis()))

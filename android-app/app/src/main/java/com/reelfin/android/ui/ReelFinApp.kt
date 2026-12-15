@@ -1,6 +1,9 @@
 package com.reelfin.android.ui
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
@@ -33,8 +36,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
@@ -87,6 +92,48 @@ fun ReelFinApp(
     var showCastRemote by remember { mutableStateOf(false) }
     var pendingCastTitle by remember { mutableStateOf<String?>(null) }
     var notificationPromptedOnce by remember { mutableStateOf(false) }
+    var pendingExportIncludePasswords by remember { mutableStateOf(false) }
+    var backupStatusMessage by remember { mutableStateOf<String?>(null) }
+    val appScope = rememberCoroutineScope()
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        appScope.launch {
+            runCatching {
+                val json = vm.exportBackupJson(includeSmbPasswords = pendingExportIncludePasswords)
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    } ?: error("Could not write to selected file")
+                }
+            }.onSuccess {
+                backupStatusMessage = "Backup exported successfully."
+            }.onFailure { err ->
+                backupStatusMessage = "Export failed: ${err.message ?: "unknown error"}"
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        appScope.launch {
+            runCatching {
+                val raw = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: error("Could not read selected file")
+                }
+                vm.importBackupJson(raw).getOrThrow()
+            }.onSuccess { summary ->
+                backupStatusMessage = "Restored ${summary.sharesRestored} share(s), ${summary.mediaRecordsRestored} item(s), ${summary.seriesTrackPrefsRestored} show track pref(s)."
+            }.onFailure { err ->
+                backupStatusMessage = "Import failed: ${err.message ?: "invalid backup file"}"
+            }
+        }
+    }
 
     // Initialize Google Cast SDK safely on mobile/tablets (automatically disabled on Android TV & non-GMS devices)
     LaunchedEffect(isTv) {
@@ -296,6 +343,8 @@ fun ReelFinApp(
                 isCastAvailable = !isTv && castState.isCastAvailable,
                 isCastConnected = castState.connectionState == CastConnectionState.CONNECTED,
                 onCastCurrentPlayback = { item, posMs -> castMediaItem(item, posMs) },
+                onGetSeriesTrackMemory = vm::getSeriesTrackMemory,
+                onSaveSeriesTrackMemory = vm::saveSeriesTrackMemory,
                 onBack = vm::exitPlayback
             )
 
@@ -346,12 +395,33 @@ fun ReelFinApp(
                         offlineDownloads = offlineDownloads,
                         onStartDownload = { target ->
                             onRequestNotificationPermission()
-                            OfflineDownloadManager.startDownload(context, target, route.session)
+                            val blockedMsg = OfflineDownloadManager.startDownloadChecked(
+                                context = context,
+                                item = target,
+                                jellyfinSession = route.session,
+                                wifiOnly = state.playbackPreferences.downloadWifiOnly
+                            )
+                            if (blockedMsg != null) {
+                                Toast.makeText(context, blockedMsg, Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        onStartSeasonDownload = { seasonEpisodes ->
+                            onRequestNotificationPermission()
+                            val (queued, err) = OfflineDownloadManager.startSeasonDownloads(
+                                context = context,
+                                episodes = seasonEpisodes,
+                                jellyfinSession = route.session,
+                                wifiOnly = state.playbackPreferences.downloadWifiOnly
+                            )
+                            err ?: "Downloading $queued episode(s) in background"
                         },
                         onCancelOrDeleteDownload = { id -> OfflineDownloadManager.cancelOrDeleteDownload(context, id) },
                         onBack = { vm.selectItem(null) },
                         onPlay = { itemToPlay, nextEp, fromStart -> vm.startPlayback(itemToPlay, nextEp, fromStart) },
                         onExternalPlaybackProgress = vm::reportExternalPlaybackProgress,
+                        onLoadSimilarItems = vm::loadSimilarItems,
+                        onLoadCastFilmography = vm::loadCastFilmography,
+                        onSelectItem = vm::selectItem,
                         castState = castState,
                         onOpenCastPicker = ::openCastPickerOrRemote,
                         onCastItem = { target -> castMediaItem(target) },
@@ -457,10 +527,14 @@ fun ReelFinApp(
                                         collections = if (effectiveFilter == SourceFilter.SMB) emptyList() else state.collections,
                                         downloadBadgeCount = downloadBadgeCount,
                                         isRefreshing = state.isRefreshing,
+                                        isOfflineNetwork = state.isOfflineNetwork,
                                         loadError = state.loadError,
                                         onSelect = vm::selectItem,
                                         onSelectCollection = vm::selectCollection,
                                         onPlay = { vm.startPlayback(it) },
+                                        onMarkContinueWatchingPlayed = vm::markContinueWatchingPlayed,
+                                        onRemoveFromContinueWatching = vm::removeFromContinueWatching,
+                                        onOpenParentSeries = vm::openParentSeries,
                                         onOpenFolders = { vm.selectTab(NavTab.Folders) },
                                         onOpenDownloads = { vm.setShowDownloads(true) },
                                         onRefresh = {
@@ -497,7 +571,11 @@ fun ReelFinApp(
                                         libraryItems = filteredLibrary,
                                         searchQuery = state.searchQuery,
                                         downloadBadgeCount = downloadBadgeCount,
+                                        downloadedIds = offlineDownloads.values
+                                            .filter { it.status == OfflineDownloadRecord.STATUS_COMPLETED }
+                                            .mapTo(mutableSetOf()) { it.itemId },
                                         isRefreshing = state.isRefreshing,
+                                        isOfflineNetwork = state.isOfflineNetwork,
                                         loadError = state.loadError,
                                         onRefresh = vm::refreshLibrary,
                                         onSearchQueryChange = vm::setSearchQuery,
@@ -612,7 +690,18 @@ fun ReelFinApp(
             onCheckOrOpenUpdate = {
                 vm.checkForUpdateManually(onFoundOpenDialog = { showSettingsDialog = false })
             },
-            onDismiss = { showSettingsDialog = false }
+            backupStatusMessage = backupStatusMessage,
+            onExportBackup = { includePasswords ->
+                pendingExportIncludePasswords = includePasswords
+                exportBackupLauncher.launch("reelfin-backup.json")
+            },
+            onImportBackup = {
+                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
+            onDismiss = {
+                backupStatusMessage = null
+                showSettingsDialog = false
+            }
         )
     }
 

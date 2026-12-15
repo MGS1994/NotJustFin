@@ -33,15 +33,15 @@ jobs:
 
     steps:
       - name: Checkout repository with full history and tags
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Resolve next version, release notes, and README updates
         id: release
@@ -57,7 +57,7 @@ jobs:
           java-version: '17'
 
       - name: Restore Cached Fallback Android Signing Keystore
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.reelfin-signing/reelfin-auto.jks
           key: reelfin-signing-keystore-v2
@@ -110,7 +110,7 @@ jobs:
           keytool -list -v -keystore "$KEYSTORE_FILE" -alias "$KEY_ALIAS" -storepass "$STORE_PASS" | grep -E "SHA256:|Valid from:" || true
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.11.1'
 
@@ -147,7 +147,7 @@ jobs:
         run: cp android-app/app/build/outputs/apk/release/app-release.apk "$APK_NAME"
 
       - name: Upload Backup APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ReelFin-Android-APK
           path: ${{ steps.release.outputs.apk_name }}

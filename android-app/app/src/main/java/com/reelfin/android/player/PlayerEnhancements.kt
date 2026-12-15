@@ -135,13 +135,19 @@ object SubtitleStyleHelper {
         } else {
             CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
         }
+        val typeface = when (prefs.subtitleFontKey) {
+            "sans" -> Typeface.SANS_SERIF
+            "serif" -> Typeface.SERIF
+            "mono" -> Typeface.MONOSPACE
+            else -> Typeface.DEFAULT_BOLD
+        }
         val style = CaptionStyleCompat(
             fgColor,
             bgColor,
             Color.TRANSPARENT,
             edgeType,
             Color.BLACK,
-            Typeface.DEFAULT_BOLD
+            typeface
         )
         view.setApplyEmbeddedStyles(prefs.preserveEmbeddedAssStyles)
         view.setApplyEmbeddedFontSizes(prefs.preserveEmbeddedAssStyles)
@@ -482,15 +488,26 @@ object LanguageCatalog {
         "kor" to "Korean"
     )
 
-    fun toIso2(code: String): String? = when (code.lowercase()) {
-        "eng" -> "en"
-        "jpn" -> "ja"
-        "hin" -> "hi"
-        "spa" -> "es"
-        "fra" -> "fr"
-        "deu" -> "de"
-        "kor" -> "ko"
-        else -> null
+    fun toIso2(code: String): String? {
+        val normalized = code.trim().lowercase().substringBefore('-').substringBefore('_')
+        if (normalized.isBlank() || normalized == "auto" || normalized == "off" || normalized == "und") {
+            return null
+        }
+        return when (normalized) {
+            "eng" -> "en"
+            "jpn" -> "ja"
+            "hin" -> "hi"
+            "spa" -> "es"
+            "fra", "fre" -> "fr"
+            "deu", "ger" -> "de"
+            "kor" -> "ko"
+            "ita" -> "it"
+            "por" -> "pt"
+            "rus" -> "ru"
+            "zho", "chi" -> "zh"
+            "ara" -> "ar"
+            else -> normalized
+        }
     }
 
     fun labelFor(code: String, isSubtitle: Boolean): String {

@@ -184,6 +184,29 @@ interface JellyfinService {
         @Header("Authorization") authHeader: String,
         @Body payload: PlaybackProgressPayload
     )
+
+    @GET("Items/{itemId}/Similar")
+    suspend fun getSimilarItems(
+        @Header("Authorization") authHeader: String,
+        @Path("itemId") itemId: String,
+        @Query("UserId") userId: String,
+        @Query("Limit") limit: Int = 16,
+        @Query("Fields") fields: String = "Overview,Genres,MediaSources,ImageTags,People"
+    ): ItemsResponse
+
+    @GET("Users/{userId}/Items")
+    suspend fun getItemsByPerson(
+        @Header("Authorization") authHeader: String,
+        @Path("userId") userId: String,
+        @Query("PersonIds") personIds: String? = null,
+        @Query("Person") person: String? = null,
+        @Query("IncludeItemTypes") includeItemTypes: String = "Movie,Series",
+        @Query("Recursive") recursive: Boolean = true,
+        @Query("SortBy") sortBy: String = "ProductionYear,SortName",
+        @Query("SortOrder") sortOrder: String = "Descending",
+        @Query("Limit") limit: Int = 30,
+        @Query("Fields") fields: String = "Overview,Genres,MediaSources,ImageTags"
+    ): ItemsResponse
 }
 
 data class ResolvedJellyfinStream(

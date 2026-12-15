@@ -12,6 +12,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
@@ -79,11 +82,15 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.reelfin.android.MainActivity
 import com.reelfin.android.data.JellyfinClient
+import com.reelfin.android.data.LocalSubtitleImporter
 import com.reelfin.android.data.MediaOrigin
 import com.reelfin.android.data.MediaSegmentInfo
 import com.reelfin.android.data.OfflineDownloadManager
+import com.reelfin.android.data.PickedSubtitleFile
 import com.reelfin.android.data.PlaybackPreferences
 import com.reelfin.android.data.PlaybackProgressPayload
+import com.reelfin.android.data.SeriesTrackMemoryResolver
+import com.reelfin.android.data.SeriesTrackPreference
 import com.reelfin.android.data.ServerSession
 import com.reelfin.android.data.SmbShareConfig
 import com.reelfin.android.data.UnifiedMediaItem
@@ -149,6 +156,8 @@ fun PlayerScreen(
     isCastAvailable: Boolean = false,
     isCastConnected: Boolean = false,
     onCastCurrentPlayback: (UnifiedMediaItem, Long) -> Unit = { _, _ -> },
+    onGetSeriesTrackMemory: (String) -> SeriesTrackPreference? = { null },
+    onSaveSeriesTrackMemory: (String, String?, String?) -> Unit = { _, _, _ -> },
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -266,8 +275,34 @@ fun PlayerScreen(
         )
     }
     var selectedExternalSubIndex by remember(initialItem.id) { mutableStateOf<Int?>(null) }
+    var pickedLocalSub by remember(initialItem.id) { mutableStateOf<PickedSubtitleFile?>(null) }
     var smbExternalSubs by remember(initialItem.id) { mutableStateOf<List<CachedSmbSubtitle>>(emptyList()) }
     var disableSmbExternalSubs by remember(initialItem.id) { mutableStateOf(false) }
+
+    val activeSeriesTrackKey = remember(initialItem.id, jfItem?.seriesId) {
+        SeriesTrackMemoryResolver.seriesKeyFor(initialItem, jfItem)
+    }
+    val rememberedSeriesTrack = remember(activeSeriesTrackKey, initialItem.id) {
+        activeSeriesTrackKey?.let { onGetSeriesTrackMemory(it) }
+    }
+    val effectivePreferredAudioLang = SeriesTrackMemoryResolver.effectiveAudioLanguage(
+        playbackPreferences.preferredAudioLanguage,
+        rememberedSeriesTrack
+    )
+    val effectivePreferredSubLang = SeriesTrackMemoryResolver.effectiveSubtitleLanguage(
+        playbackPreferences.preferredSubtitleLanguage,
+        rememberedSeriesTrack
+    )
+    val effectivePlaybackPreferences = remember(
+        playbackPreferences,
+        effectivePreferredAudioLang,
+        effectivePreferredSubLang
+    ) {
+        playbackPreferences.copy(
+            preferredAudioLanguage = effectivePreferredAudioLang,
+            preferredSubtitleLanguage = effectivePreferredSubLang
+        )
+    }
 
     LaunchedEffect(directPlayOnly) {
         if (directPlayOnly && streamProfile.isHls) {
@@ -276,10 +311,11 @@ fun PlayerScreen(
         }
     }
 
-    // Subtitle sync offset (live, zero-rebuffer), Skip segments, Up Next countdown, Audio Boost & TV Hz
+    // Subtitle & A/V sync offsets, Skip segments, Up Next countdown, Audio Boost & TV Hz
     var subtitleOffsetMs by remember(initialItem.id) { mutableLongStateOf(0L) }
     val subtitleOffsetRef = remember { AtomicLong(0L) }
     LaunchedEffect(subtitleOffsetMs) { subtitleOffsetRef.set(subtitleOffsetMs) }
+    var audioOffsetMs by remember(initialItem.id) { mutableLongStateOf(0L) }
 
     var serverSegments by remember(initialItem.id) { mutableStateOf<List<MediaSegmentInfo>>(emptyList()) }
     var autoSkippedIntro by remember(initialItem.id) { mutableStateOf(false) }
@@ -520,9 +556,13 @@ fun PlayerScreen(
                     logoLoadFailed = false
                 }
                 if (selectedServerAudioIndex == null) {
-                    val prefAudio = playbackPreferences.preferredAudioLanguage
+                    val prefAudio = effectivePreferredAudioLang
+                    val prefAudioIso2 = LanguageCatalog.toIso2(prefAudio)
                     selectedServerAudioIndex = full.audioStreams.firstOrNull {
-                        prefAudio != "auto" && it.language.equals(prefAudio, ignoreCase = true)
+                        prefAudio != "auto" && (
+                            it.language.equals(prefAudio, ignoreCase = true) ||
+                                (prefAudioIso2 != null && it.language.equals(prefAudioIso2, ignoreCase = true))
+                            )
                     }?.index
                         ?: full.audioStreams.firstOrNull { it.isDefault }?.index
                         ?: full.audioStreams.firstOrNull()?.index
@@ -727,16 +767,16 @@ fun PlayerScreen(
             }
     }
 
-    // Apply default audio & subtitle language preferences for each item
-    LaunchedEffect(exoPlayer, initialItem.id, playbackPreferences.preferredAudioLanguage, playbackPreferences.preferredSubtitleLanguage) {
-        val prefAudioIso = LanguageCatalog.toIso2(playbackPreferences.preferredAudioLanguage)
-        val prefSubIso = LanguageCatalog.toIso2(playbackPreferences.preferredSubtitleLanguage)
+    // Apply default + per-series remembered audio & subtitle language preferences for each item
+    LaunchedEffect(exoPlayer, initialItem.id, effectivePreferredAudioLang, effectivePreferredSubLang) {
+        val prefAudioIso = LanguageCatalog.toIso2(effectivePreferredAudioLang)
+        val prefSubIso = LanguageCatalog.toIso2(effectivePreferredSubLang)
         val builder = exoPlayer.trackSelectionParameters.buildUpon()
         if (prefAudioIso != null) {
             builder.setPreferredAudioLanguage(prefAudioIso)
         }
-        if (selectedExternalSubIndex == null) {
-            if (playbackPreferences.preferredSubtitleLanguage == "off") {
+        if (selectedExternalSubIndex == null && pickedLocalSub == null) {
+            if (effectivePreferredSubLang == "off") {
                 builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             } else if (prefSubIso != null) {
                 builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -744,6 +784,33 @@ fun PlayerScreen(
             }
         }
         exoPlayer.trackSelectionParameters = builder.build()
+    }
+
+    val pickLocalSubtitleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val result = LocalSubtitleImporter.importFromUri(context, uri)
+            withContext(Dispatchers.Main) {
+                result.onSuccess { imported ->
+                    pickedLocalSub = imported
+                    selectedExternalSubIndex = null
+                    if (isUsingMpv) {
+                        mpvController?.addAndSelectExternalSubtitle(imported.localPath, imported.displayName)
+                    } else {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .build()
+                    }
+                    toastLabel = "Loaded subtitle: ${imported.displayName}"
+                    drawerTab = null
+                }.onFailure { err ->
+                    toastLabel = "Could not load subtitle: ${err.message ?: "unsupported file"}"
+                }
+            }
+        }
     }
 
     LaunchedEffect(exoPlayer, playbackPreferences.audioBoostDb, isPlaying, activeCompressedPassthrough) {
@@ -1017,15 +1084,19 @@ fun PlayerScreen(
                     if (!subPath.isNullOrBlank() && File(subPath).exists()) {
                         add(subPath to "Downloaded Subtitle")
                     }
+                    pickedLocalSub?.takeIf { File(it.localPath).exists() }?.let { picked ->
+                        add(picked.localPath to picked.displayName)
+                    }
                 }
                 ctrl.loadMedia(
                     url = videoFile.absolutePath,
                     startPositionMs = resumeTarget,
                     externalSubtitles = extSubs,
-                    preferences = playbackPreferences,
+                    preferences = effectivePlaybackPreferences,
                     speed = playbackSpeed,
                     resizeModeIndex = resizeModeIndex,
-                    subtitleDelayMs = subtitleOffsetMs
+                    subtitleDelayMs = subtitleOffsetMs,
+                    audioDelayMs = audioOffsetMs
                 )
             }
 
@@ -1055,14 +1126,21 @@ fun PlayerScreen(
                     playerError = "Could not open SMB stream in Built-in MPV (${err.message ?: "connection error"})."
                     return@LaunchedEffect
                 }
+                val smbSubsForMpv = buildList {
+                    cachedSubs.forEach { add(it.localFile.absolutePath to it.label) }
+                    pickedLocalSub?.takeIf { File(it.localPath).exists() }?.let { picked ->
+                        add(picked.localPath to picked.displayName)
+                    }
+                }
                 ctrl.loadMedia(
                     url = proxyUrl,
                     startPositionMs = resumeTarget,
-                    externalSubtitles = cachedSubs.map { it.localFile.absolutePath to it.label },
-                    preferences = playbackPreferences,
+                    externalSubtitles = smbSubsForMpv,
+                    preferences = effectivePlaybackPreferences,
                     speed = playbackSpeed,
                     resizeModeIndex = resizeModeIndex,
-                    subtitleDelayMs = subtitleOffsetMs
+                    subtitleDelayMs = subtitleOffsetMs,
+                    audioDelayMs = audioOffsetMs
                 )
             }
 
@@ -1113,16 +1191,20 @@ fun PlayerScreen(
                         val subUrl = JellyfinClient.subtitleVttUrl(sess, currentJf, subIdx)
                         add(subUrl to (subTrack?.displayTitle ?: "Subtitles"))
                     }
+                    pickedLocalSub?.takeIf { File(it.localPath).exists() }?.let { picked ->
+                        add(picked.localPath to picked.displayName)
+                    }
                 }
                 ctrl.loadMedia(
                     url = resolvedUrl,
                     headers = JellyfinClient.httpHeaders(sess),
                     startPositionMs = resumeTarget,
                     externalSubtitles = extSubs,
-                    preferences = playbackPreferences,
+                    preferences = effectivePlaybackPreferences,
                     speed = playbackSpeed,
                     resizeModeIndex = resizeModeIndex,
-                    subtitleDelayMs = subtitleOffsetMs
+                    subtitleDelayMs = subtitleOffsetMs,
+                    audioDelayMs = audioOffsetMs
                 )
 
                 runCatching {
@@ -1212,7 +1294,8 @@ fun PlayerScreen(
                 trackIndex = t.id,
                 label = t.label,
                 selected = t.selected,
-                mpvTrackId = t.id
+                mpvTrackId = t.id,
+                language = t.language
             )
         }
         embeddedSubtitleTracks = mpvState.subtitleTracks.map { t ->
@@ -1221,7 +1304,8 @@ fun PlayerScreen(
                 trackIndex = t.id,
                 label = t.label,
                 selected = t.selected,
-                mpvTrackId = t.id
+                mpvTrackId = t.id,
+                language = t.language
             )
         }
         if (isSmb && (finalRes.isNotBlank() || finalHdr.isNotBlank() || finalAudio.isNotBlank())) {
@@ -1244,12 +1328,16 @@ fun PlayerScreen(
         mpvController?.setSubtitleDelayMs(subtitleOffsetMs)
     }
 
+    LaunchedEffect(mpvController, audioOffsetMs) {
+        mpvController?.setAudioDelayMs(audioOffsetMs)
+    }
+
     LaunchedEffect(mpvController, resizeModeIndex) {
         mpvController?.setResizeMode(resizeModeIndex)
     }
 
-    LaunchedEffect(mpvController, playbackPreferences) {
-        mpvController?.applyPreferences(playbackPreferences)
+    LaunchedEffect(mpvController, effectivePlaybackPreferences) {
+        mpvController?.applyPreferences(effectivePlaybackPreferences)
     }
 
     // Load Offline Local File, SMB2/SMB3 stream, OR Jellyfin Direct / Server-Negotiated HLS stream (ExoPlayer)
@@ -1260,6 +1348,7 @@ fun PlayerScreen(
         effectiveProfile,
         hlsAudioKey,
         selectedExternalSubIndex,
+        pickedLocalSub,
         disableSmbExternalSubs,
         preferExtensionDecoders,
         directEndpointStage,
@@ -1299,6 +1388,7 @@ fun PlayerScreen(
                 return@LaunchedEffect
             }
             val mediaBuilder = MediaItem.Builder().setUri(Uri.fromFile(videoFile))
+            val offlineSubConfigs = mutableListOf<MediaItem.SubtitleConfiguration>()
             val localSubPath = initialItem.localSubtitlePath
             if (!localSubPath.isNullOrBlank()) {
                 val subFile = File(localSubPath)
@@ -1308,13 +1398,29 @@ fun PlayerScreen(
                         "ass", "ssa" -> MimeTypes.TEXT_SSA
                         else -> MimeTypes.APPLICATION_SUBRIP
                     }
-                    val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(subFile))
-                        .setMimeType(mime)
-                        .setLabel("Downloaded Subtitle")
-                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                        .build()
-                    mediaBuilder.setSubtitleConfigurations(listOf(subConfig))
+                    offlineSubConfigs.add(
+                        MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(subFile))
+                            .setMimeType(mime)
+                            .setLabel("Downloaded Subtitle")
+                            .setSelectionFlags(if (pickedLocalSub == null) C.SELECTION_FLAG_DEFAULT else 0)
+                            .build()
+                    )
                 }
+            }
+            pickedLocalSub?.let { picked ->
+                val pickedFile = File(picked.localPath)
+                if (pickedFile.exists()) {
+                    offlineSubConfigs.add(
+                        MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(pickedFile))
+                            .setMimeType(picked.mimeType)
+                            .setLabel(picked.displayName)
+                            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                            .build()
+                    )
+                }
+            }
+            if (offlineSubConfigs.isNotEmpty()) {
+                mediaBuilder.setSubtitleConfigurations(offlineSubConfigs)
             }
             exoPlayer.setMediaItem(mediaBuilder.build())
             exoPlayer.prepare()
@@ -1343,14 +1449,30 @@ fun PlayerScreen(
                 .setConstantBitrateSeekingEnabled(true)
                 .experimentalSetTextTrackTranscodingEnabled(false)
 
-            val finalSource: MediaSource = if (cachedSubs.isNotEmpty()) {
-                val subConfigs = cachedSubs.mapIndexed { idx, sub ->
-                    MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(sub.localFile))
-                        .setMimeType(sub.mimeType)
-                        .setLanguage(sub.language)
-                        .setLabel(sub.label)
-                        .setSelectionFlags(if (idx == 0) C.SELECTION_FLAG_DEFAULT else 0)
+            val pickedSubForSmb = pickedLocalSub?.let { picked ->
+                val pickedFile = File(picked.localPath)
+                if (pickedFile.exists()) {
+                    MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(pickedFile))
+                        .setMimeType(picked.mimeType)
+                        .setLabel(picked.displayName)
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                         .build()
+                } else null
+            }
+
+            val finalSource: MediaSource = if (cachedSubs.isNotEmpty() || pickedSubForSmb != null) {
+                val subConfigs = buildList {
+                    cachedSubs.forEachIndexed { idx, sub ->
+                        add(
+                            MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(sub.localFile))
+                                .setMimeType(sub.mimeType)
+                                .setLanguage(sub.language)
+                                .setLabel(sub.label)
+                                .setSelectionFlags(if (idx == 0 && pickedSubForSmb == null) C.SELECTION_FLAG_DEFAULT else 0)
+                                .build()
+                        )
+                    }
+                    pickedSubForSmb?.let { add(it) }
                 }
                 val mediaItemWithSubs = MediaItem.Builder()
                     .setUri(virtualUri)
@@ -1425,17 +1547,34 @@ fun PlayerScreen(
             if (effectiveProfile.isHls) {
                 mediaBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
             }
+            val jfSubConfigs = mutableListOf<MediaItem.SubtitleConfiguration>()
             val subIndex = selectedExternalSubIndex
             if (subIndex != null) {
                 val subTrack = currentJf.subtitleStreams.firstOrNull { it.index == subIndex }
                 val subUrl = JellyfinClient.subtitleVttUrl(sess, currentJf, subIndex)
-                val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
-                    .setMimeType(MimeTypes.TEXT_VTT)
-                    .setLanguage(subTrack?.language ?: "en")
-                    .setLabel(subTrack?.displayTitle ?: "Subtitles")
-                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                    .build()
-                mediaBuilder.setSubtitleConfigurations(listOf(subConfig))
+                jfSubConfigs.add(
+                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
+                        .setMimeType(MimeTypes.TEXT_VTT)
+                        .setLanguage(subTrack?.language ?: "en")
+                        .setLabel(subTrack?.displayTitle ?: "Subtitles")
+                        .setSelectionFlags(if (pickedLocalSub == null) C.SELECTION_FLAG_DEFAULT else 0)
+                        .build()
+                )
+            }
+            pickedLocalSub?.let { picked ->
+                val pickedFile = File(picked.localPath)
+                if (pickedFile.exists()) {
+                    jfSubConfigs.add(
+                        MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(pickedFile))
+                            .setMimeType(picked.mimeType)
+                            .setLabel(picked.displayName)
+                            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                            .build()
+                    )
+                }
+            }
+            if (jfSubConfigs.isNotEmpty()) {
+                mediaBuilder.setSubtitleConfigurations(jfSubConfigs)
                 exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                     .buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -1754,7 +1893,8 @@ fun PlayerScreen(
                                             group = group,
                                             trackIndex = i,
                                             label = title,
-                                            selected = group.isTrackSelected(i)
+                                            selected = group.isTrackSelected(i),
+                                            language = fmt.language
                                         )
                                     )
                                 }
@@ -1773,7 +1913,8 @@ fun PlayerScreen(
                                             group = group,
                                             trackIndex = i,
                                             label = label,
-                                            selected = selected
+                                            selected = selected,
+                                            language = fmt.language
                                         )
                                     )
                                 }
@@ -2414,7 +2555,7 @@ fun PlayerScreen(
         }
     }
 
-    val hasActiveSub = selectedExternalSubIndex != null || embeddedSubtitleTracks.any { it.selected }
+    val hasActiveSub = selectedExternalSubIndex != null || pickedLocalSub != null || embeddedSubtitleTracks.any { it.selected }
     val qualityBadgeText = remember(telemetry.resolutionTag, telemetry.hdrTag, isOffline, isSmb, effectiveProfile, directPlayOnly, activeEngine) {
         val res = telemetry.resolutionTag.ifBlank { if (isSmb || isOffline) "HD" else "AUTO" }
         val hdrShort = when {
@@ -2796,6 +2937,39 @@ fun PlayerScreen(
                             }
                         )
                     }
+                    .pointerInput(isLocked, drawerTab) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var cumulativeZoom = 1f
+                            var handledPinch = false
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2 && !isLocked && drawerTab == null) {
+                                    val zoomChange = event.calculateZoom()
+                                    if (zoomChange != 1f) {
+                                        cumulativeZoom *= zoomChange
+                                        event.changes.forEach { if (it.pressed) it.consume() }
+                                        if (!handledPinch) {
+                                            if (cumulativeZoom > 1.18f) {
+                                                handledPinch = true
+                                                if (resizeModeIndex != 1) {
+                                                    resizeModeIndex = 1
+                                                    toastLabel = "Aspect: ${resizeModes[1].second}"
+                                                }
+                                            } else if (cumulativeZoom < 0.85f) {
+                                                handledPinch = true
+                                                if (resizeModeIndex != 0) {
+                                                    resizeModeIndex = 0
+                                                    toastLabel = "Aspect: ${resizeModes[0].second}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        }
+                    }
             )
         }
 
@@ -3117,6 +3291,17 @@ fun PlayerScreen(
                 }
             },
             onDismiss = { drawerTab = null },
+            pickedLocalSubName = pickedLocalSub?.displayName,
+            onPickLocalSubtitle = if (!isTv) {
+                { pickLocalSubtitleLauncher.launch(arrayOf("*/*")) }
+            } else null,
+            audioOffsetMs = audioOffsetMs,
+            onUpdateAudioOffset = { next ->
+                audioOffsetMs = next
+                if (isUsingMpv) {
+                    toastLabel = if (next == 0L) "A/V Sync Reset" else String.format("Audio Sync %+d ms", next)
+                }
+            },
             onSelectEmbeddedAudio = { opt ->
                 if (isUsingMpv) {
                     opt.mpvTrackId?.let { mpvController?.selectAudioTrack(it) }
@@ -3128,15 +3313,24 @@ fun PlayerScreen(
                             .build()
                     }
                 }
+                val chosenLang = opt.language?.trim()?.takeIf { it.isNotBlank() }
+                if (activeSeriesTrackKey != null && chosenLang != null) {
+                    onSaveSeriesTrackMemory(activeSeriesTrackKey, chosenLang, null)
+                }
                 drawerTab = null
             },
             onSelectServerAudio = { trackIndex ->
                 selectedServerAudioIndex = trackIndex
                 if (!streamProfile.isHls) streamProfile = StreamProfile.HLS_1080
+                val chosenLang = jfItem?.audioStreams?.firstOrNull { it.index == trackIndex }?.language?.trim()?.takeIf { it.isNotBlank() }
+                if (activeSeriesTrackKey != null && chosenLang != null) {
+                    onSaveSeriesTrackMemory(activeSeriesTrackKey, chosenLang, null)
+                }
                 drawerTab = null
             },
             onDisableSubtitles = {
                 selectedExternalSubIndex = null
+                pickedLocalSub = null
                 if (isUsingMpv) {
                     mpvController?.disableSubtitles()
                 } else {
@@ -3145,10 +3339,14 @@ fun PlayerScreen(
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                         .build()
                 }
+                if (activeSeriesTrackKey != null) {
+                    onSaveSeriesTrackMemory(activeSeriesTrackKey, null, "off")
+                }
                 drawerTab = null
             },
             onSelectEmbeddedSubtitle = { opt ->
                 selectedExternalSubIndex = null
+                pickedLocalSub = null
                 if (isUsingMpv) {
                     opt.mpvTrackId?.let { mpvController?.selectSubtitleTrack(it) }
                 } else {
@@ -3160,9 +3358,14 @@ fun PlayerScreen(
                             .build()
                     }
                 }
+                val chosenLang = opt.language?.trim()?.takeIf { it.isNotBlank() }
+                if (activeSeriesTrackKey != null && chosenLang != null) {
+                    onSaveSeriesTrackMemory(activeSeriesTrackKey, null, chosenLang)
+                }
                 drawerTab = null
             },
             onSelectExternalSubtitle = { trackIndex ->
+                pickedLocalSub = null
                 if (isUsingMpv && !isOffline && !isSmb && jellyfinSession != null) {
                     val currentJf = jfItem ?: initialItem.jellyfinItem
                     if (currentJf != null) {
@@ -3172,6 +3375,10 @@ fun PlayerScreen(
                     }
                 }
                 selectedExternalSubIndex = trackIndex
+                val chosenLang = (jfItem ?: initialItem.jellyfinItem)?.subtitleStreams?.firstOrNull { it.index == trackIndex }?.language?.trim()?.takeIf { it.isNotBlank() }
+                if (activeSeriesTrackKey != null && chosenLang != null) {
+                    onSaveSeriesTrackMemory(activeSeriesTrackKey, null, chosenLang)
+                }
                 drawerTab = null
             },
             onUpdateSubtitleOffset = { subtitleOffsetMs = it },

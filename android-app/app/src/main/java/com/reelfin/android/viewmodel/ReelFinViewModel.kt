@@ -12,11 +12,17 @@ import com.reelfin.android.data.InstallLaunchStatus
 import com.reelfin.android.data.JellyfinClient
 import com.reelfin.android.data.JellyfinItem
 import com.reelfin.android.data.MediaOrigin
+import com.reelfin.android.data.NetworkConnectivityHelper
 import com.reelfin.android.data.OfflineDownloadManager
+import com.reelfin.android.data.PersonInfo
 import com.reelfin.android.data.PlaybackPreferences
 import com.reelfin.android.data.PlaybackProgressPayload
+import com.reelfin.android.data.ReelFinBackupCodec
+import com.reelfin.android.data.ReelFinBackupImportSummary
+import com.reelfin.android.data.SeriesTrackPreference
 import com.reelfin.android.data.ServerSession
 import com.reelfin.android.data.SessionManager
+import com.reelfin.android.data.SimilarMediaScorer
 import com.reelfin.android.data.SmbShareConfig
 import com.reelfin.android.data.UnifiedMediaItem
 import com.reelfin.android.data.UnifiedMediaMapper
@@ -85,6 +91,7 @@ data class ReelFinUiState(
     val activePlayback: ActivePlayback? = null,
     val loading: Boolean = false,
     val isRefreshing: Boolean = false,
+    val isOfflineNetwork: Boolean = false,
     val loadError: String? = null,
     val searchQuery: String = "",
     val scrapeProgress: SmbScrapeProgress = SmbScrapeProgress(),
@@ -360,11 +367,13 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
 
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
+            val isOnline = NetworkConnectivityHelper.isNetworkAvailable(getApplication())
             val hadCachedData = _uiState.value.libraryItems.isNotEmpty() || _uiState.value.resumeItems.isNotEmpty()
             _uiState.update { state ->
                 state.copy(
-                    loading = !hadCachedData && wantsJellyfin,
-                    isRefreshing = hadCachedData,
+                    loading = !hadCachedData && wantsJellyfin && isOnline,
+                    isRefreshing = hadCachedData && isOnline,
+                    isOfflineNetwork = !isOnline,
                     loadError = null
                 )
             }
@@ -386,7 +395,9 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
                 combinedLibrary.addAll(smbProjection.libraryItems)
             }
 
-            if (wantsJellyfin && activeSession != null) {
+            if (wantsJellyfin && activeSession != null && !isOnline) {
+                jellyfinFailed = true
+            } else if (wantsJellyfin && activeSession != null) {
                 runCatching {
                     val service = JellyfinClient.createService(activeSession.serverUrl)
                     val auth = JellyfinClient.authHeader(activeSession.deviceId, activeSession.accessToken)
@@ -700,6 +711,11 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
             }
 
             persistenceAwaitJob.join()
+            if (currentState.playbackPreferences.autoDeleteWatchedDownloads &&
+                OfflineDownloadManager.getCompletedDownload(finishedItem.id) != null
+            ) {
+                OfflineDownloadManager.cancelOrDeleteDownload(getApplication(), finishedItem.id)
+            }
             refreshLibrary()
 
             val detailToRefresh = resolvedTarget ?: return@launch
@@ -1097,6 +1113,249 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
                 val next = sorted[idx + 1]
                 UnifiedMediaMapper.fromSmbRecord(next, sharesById[next.shareId])
             } else null
+        }
+    }
+
+    // --- Continue Watching Quick Actions ---
+
+    fun markContinueWatchingPlayed(item: UnifiedMediaItem) {
+        val session = _uiState.value.session
+        _uiState.update { state ->
+            state.copy(resumeItems = state.resumeItems.filterNot { it.id == item.id })
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                when {
+                    item.origin == MediaOrigin.SMB || item.id.startsWith("smb:") -> {
+                        val durMs = (item.runtimeSeconds * 1000L).coerceAtLeast(60_000L)
+                        smbDb.updatePlaybackProgress(item.id, durMs, durMs, true)
+                    }
+                    session != null -> {
+                        val jfId = item.jellyfinItem?.id ?: item.id.removePrefix("jf:")
+                        val service = JellyfinClient.createService(session.serverUrl)
+                        val auth = JellyfinClient.authHeader(session.deviceId, session.accessToken)
+                        service.markPlayed(auth, session.userId, jfId)
+                    }
+                }
+                if (_uiState.value.playbackPreferences.autoDeleteWatchedDownloads &&
+                    OfflineDownloadManager.getCompletedDownload(item.id) != null
+                ) {
+                    OfflineDownloadManager.cancelOrDeleteDownload(getApplication(), item.id)
+                }
+            }
+            withContext(Dispatchers.Main) {
+                refreshLibrary()
+            }
+        }
+    }
+
+    fun removeFromContinueWatching(item: UnifiedMediaItem) {
+        val session = _uiState.value.session
+        _uiState.update { state ->
+            state.copy(resumeItems = state.resumeItems.filterNot { it.id == item.id })
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                when {
+                    item.origin == MediaOrigin.OFFLINE || !item.localFilePath.isNullOrBlank() -> {
+                        OfflineDownloadManager.updateOfflinePosition(
+                            getApplication(),
+                            item.id,
+                            0L,
+                            item.runtimeSeconds * 1000L
+                        )
+                        if (item.id.startsWith("smb:")) {
+                            smbDb.clearPlaybackProgress(item.id)
+                        }
+                    }
+                    item.origin == MediaOrigin.SMB || item.id.startsWith("smb:") -> {
+                        smbDb.clearPlaybackProgress(item.id)
+                    }
+                    session != null -> {
+                        val jfId = item.jellyfinItem?.id ?: item.id.removePrefix("jf:")
+                        val service = JellyfinClient.createService(session.serverUrl)
+                        val auth = JellyfinClient.authHeader(session.deviceId, session.accessToken)
+                        service.reportPlaybackStopped(
+                            auth,
+                            PlaybackProgressPayload(
+                                itemId = jfId,
+                                mediaSourceId = item.jellyfinItem?.primaryMediaSource?.id ?: jfId,
+                                positionTicks = 0L,
+                                isPaused = true
+                            )
+                        )
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) {
+                refreshLibrary()
+            }
+        }
+    }
+
+    fun openParentSeries(episode: UnifiedMediaItem) {
+        val cached = resolveDetailTargetFromCache(_uiState.value, episode)
+        if (cached != null) {
+            selectItem(cached)
+            return
+        }
+        viewModelScope.launch {
+            val resolved = resolveDetailTargetAsync(episode)
+            if (resolved != null) {
+                selectItem(resolved)
+            } else {
+                selectItem(episode)
+            }
+        }
+    }
+
+    // --- Discovery: More Like This & Cast Filmography ---
+
+    suspend fun loadSimilarItems(item: UnifiedMediaItem): List<UnifiedMediaItem> = withContext(Dispatchers.IO) {
+        val session = _uiState.value.session
+        val results = LinkedHashMap<String, UnifiedMediaItem>()
+        if (item.origin == MediaOrigin.JELLYFIN && session != null) {
+            runCatching {
+                val jfId = item.jellyfinItem?.id ?: item.id.removePrefix("jf:")
+                val service = JellyfinClient.createService(session.serverUrl)
+                val auth = JellyfinClient.authHeader(session.deviceId, session.accessToken)
+                service.getSimilarItems(auth, jfId, session.userId, limit = 14).items
+                    .map { UnifiedMediaMapper.fromJellyfin(session, it) }
+                    .forEach { sim -> if (sim.id != item.id) results[sim.id] = sim }
+            }
+        }
+        val localSimilar = SimilarMediaScorer.findSimilar(
+            target = item,
+            candidates = _uiState.value.libraryItems,
+            limit = 14
+        )
+        for (sim in localSimilar) {
+            results.putIfAbsent(sim.id, sim)
+        }
+        results.values.take(14)
+    }
+
+    suspend fun loadCastFilmography(person: PersonInfo): List<UnifiedMediaItem> = withContext(Dispatchers.IO) {
+        val session = _uiState.value.session
+        val results = LinkedHashMap<String, UnifiedMediaItem>()
+        if (session != null) {
+            runCatching {
+                val service = JellyfinClient.createService(session.serverUrl)
+                val auth = JellyfinClient.authHeader(session.deviceId, session.accessToken)
+                val personId = person.id?.takeIf { it.isNotBlank() }
+                service.getItemsByPerson(
+                    authHeader = auth,
+                    userId = session.userId,
+                    personIds = personId,
+                    person = if (personId == null) person.name else null,
+                    limit = 30
+                ).items
+                    .map { UnifiedMediaMapper.fromJellyfin(session, it) }
+                    .forEach { results[it.id] = it }
+            }
+        }
+        val targetName = person.name.trim()
+        if (targetName.isNotBlank()) {
+            _uiState.value.libraryItems
+                .filter { media ->
+                    media.cast.any { c -> c.name.equals(targetName, ignoreCase = true) }
+                }
+                .forEach { results.putIfAbsent(it.id, it) }
+        }
+        results.values.sortedByDescending { it.productionYear ?: 0 }
+    }
+
+    // --- Per-Series Track Memory ---
+
+    fun getSeriesTrackMemory(seriesKey: String): SeriesTrackPreference? =
+        sessionManager.getSeriesTrackPreference(seriesKey)
+
+    fun saveSeriesTrackMemory(
+        seriesKey: String,
+        audioLanguage: String? = null,
+        subtitleLanguage: String? = null
+    ) {
+        sessionManager.updateSeriesTrackPreference(
+            seriesKey = seriesKey,
+            audioLanguage = audioLanguage,
+            subtitleLanguage = subtitleLanguage
+        )
+    }
+
+    // --- Local JSON Backup & Restore ---
+
+    suspend fun exportBackupJson(includeSmbPasswords: Boolean): String = withContext(Dispatchers.IO) {
+        ReelFinBackupCodec.encode(
+            playbackPreferences = _uiState.value.playbackPreferences,
+            seriesTrackPreferences = sessionManager.loadSeriesTrackPreferences(),
+            smbShares = sessionManager.loadSmbShares(),
+            indexedFolders = smbDb.getIndexedFolders(),
+            smbMediaRecords = smbDb.getAllMediaItems(),
+            includeSmbPasswords = includeSmbPasswords
+        )
+    }
+
+    suspend fun importBackupJson(rawJson: String): Result<ReelFinBackupImportSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = ReelFinBackupCodec.decode(rawJson)
+
+            // Restore playback preferences & merge per-series track memory
+            sessionManager.savePlaybackPreferences(payload.playbackPreferences)
+            if (payload.seriesTrackPreferences.isNotEmpty()) {
+                val mergedTracks = sessionManager.loadSeriesTrackPreferences().toMutableMap()
+                mergedTracks.putAll(payload.seriesTrackPreferences)
+                sessionManager.saveSeriesTrackPreferences(mergedTracks)
+            }
+
+            // Merge SMB shares while preserving existing local passwords when backup excluded them
+            val existingShares = sessionManager.loadSmbShares()
+            val mergedShares = existingShares.toMutableList()
+            for (incoming in payload.smbShares) {
+                val existingIdx = mergedShares.indexOfFirst {
+                    it.id == incoming.id || (
+                        it.host.equals(incoming.host, ignoreCase = true) &&
+                            it.shareName.equals(incoming.shareName, ignoreCase = true)
+                        )
+                }
+                if (existingIdx >= 0) {
+                    val prev = mergedShares[existingIdx]
+                    val keepPassword = incoming.password.ifBlank { prev.password }
+                    mergedShares[existingIdx] = incoming.copy(password = keepPassword)
+                } else {
+                    mergedShares.add(incoming)
+                }
+            }
+            if (payload.smbShares.isNotEmpty()) {
+                sessionManager.saveSmbShares(mergedShares)
+            }
+
+            // Restore indexed SMB folders and SMB media records (including watch progress/favorites)
+            for (folder in payload.indexedFolders) {
+                smbDb.upsertIndexedFolder(folder)
+            }
+            for (record in payload.smbMediaRecords) {
+                smbDb.upsertMediaItem(record)
+            }
+
+            val updatedFolders = smbDb.getIndexedFolders()
+            withContext(Dispatchers.Main) {
+                _uiState.update { state ->
+                    state.copy(
+                        playbackPreferences = payload.playbackPreferences,
+                        smbShares = mergedShares,
+                        indexedFolders = updatedFolders,
+                        smbSetupDismissed = state.smbSetupDismissed || mergedShares.isNotEmpty()
+                    )
+                }
+                refreshLibrary()
+            }
+
+            ReelFinBackupImportSummary(
+                sharesRestored = payload.smbShares.size,
+                foldersRestored = payload.indexedFolders.size,
+                mediaRecordsRestored = payload.smbMediaRecords.size,
+                seriesTrackPrefsRestored = payload.seriesTrackPreferences.size
+            )
         }
     }
 }

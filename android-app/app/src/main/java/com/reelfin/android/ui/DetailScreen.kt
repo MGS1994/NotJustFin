@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,15 +38,19 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reelfin.android.data.JellyfinClient
 import com.reelfin.android.data.MediaOrigin
+import com.reelfin.android.data.PersonInfo
 import com.reelfin.android.data.ServerSession
 import com.reelfin.android.data.UnifiedMediaItem
 import com.reelfin.android.data.UnifiedMediaMapper
@@ -83,6 +89,7 @@ import com.reelfin.android.cast.CastConnectionState
 import com.reelfin.android.cast.CastUiState
 import com.reelfin.android.ui.theme.CarbonElevated
 import com.reelfin.android.ui.theme.CarbonSurface
+import com.reelfin.android.ui.theme.CinemaAmber
 import com.reelfin.android.ui.theme.ElectricCyan
 import com.reelfin.android.ui.theme.ExpressiveIndigo
 import com.reelfin.android.ui.theme.ExpressiveIndigoContainer
@@ -103,10 +110,14 @@ internal fun DetailScreen(
     initialItem: UnifiedMediaItem,
     offlineDownloads: Map<String, OfflineDownloadRecord>,
     onStartDownload: (UnifiedMediaItem) -> Unit,
+    onStartSeasonDownload: ((List<UnifiedMediaItem>) -> String)? = null,
     onCancelOrDeleteDownload: (String) -> Unit,
     onBack: () -> Unit,
     onPlay: (UnifiedMediaItem, UnifiedMediaItem?, Boolean) -> Unit,
     onExternalPlaybackProgress: (UnifiedMediaItem, Long) -> Unit = { _, _ -> },
+    onLoadSimilarItems: (suspend (UnifiedMediaItem) -> List<UnifiedMediaItem>)? = null,
+    onLoadCastFilmography: (suspend (PersonInfo) -> List<UnifiedMediaItem>)? = null,
+    onSelectItem: (UnifiedMediaItem) -> Unit = {},
     castState: CastUiState = CastUiState(),
     onOpenCastPicker: () -> Unit = {},
     onCastItem: (UnifiedMediaItem) -> Unit = {},
@@ -130,6 +141,29 @@ internal fun DetailScreen(
     var episodesReloadTick by remember(initialItem.id) { mutableIntStateOf(0) }
     var lastSyncedInitialItem by remember(initialItem.id) { mutableStateOf(initialItem) }
     var showFixMatch by remember { mutableStateOf(false) }
+    var similarItems by remember(initialItem.id) { mutableStateOf<List<UnifiedMediaItem>>(emptyList()) }
+    var selectedCastPerson by remember(initialItem.id) { mutableStateOf<PersonInfo?>(null) }
+    var castFilmography by remember(selectedCastPerson?.name, selectedCastPerson?.id) {
+        mutableStateOf<List<UnifiedMediaItem>>(emptyList())
+    }
+    var isLoadingFilmography by remember(selectedCastPerson?.name, selectedCastPerson?.id) {
+        mutableStateOf(false)
+    }
+
+    LaunchedEffect(initialItem.id) {
+        if (onLoadSimilarItems != null) {
+            similarItems = runCatching { onLoadSimilarItems(initialItem) }.getOrDefault(emptyList())
+        }
+    }
+
+    LaunchedEffect(selectedCastPerson) {
+        val person = selectedCastPerson ?: return@LaunchedEffect
+        if (onLoadCastFilmography != null) {
+            isLoadingFilmography = true
+            castFilmography = runCatching { onLoadCastFilmography(person) }.getOrDefault(emptyList())
+            isLoadingFilmography = false
+        }
+    }
 
     LaunchedEffect(initialItem) {
         if (initialItem != lastSyncedInitialItem) {
@@ -1110,13 +1144,36 @@ internal fun DetailScreen(
                                             scaleDown = 0.98f,
                                             focusShape = castShape,
                                             focusScale = 1.04f
-                                        ) {}
+                                        ) { selectedCastPerson = person }
                                 ) {
                                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
                                         Text(person.name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                         Text(person.role ?: person.type ?: "Cast", color = TextSecondary, fontSize = 11.5.sp)
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                if (similarItems.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "More Like This",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = TextPrimary,
+                            modifier = Modifier.padding(start = horizontalPad, end = horizontalPad, top = 22.dp, bottom = 10.dp)
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            items(similarItems, key = { "sim-tv-${it.id}" }) { sim ->
+                                ModernPosterCard(
+                                    item = sim,
+                                    modifier = Modifier.width(142.dp),
+                                    onClick = { onSelectItem(sim) }
+                                )
                             }
                         }
                     }
@@ -1356,10 +1413,14 @@ internal fun DetailScreen(
                             )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 items(cast) { person ->
+                                    val castShape = RoundedCornerShape(12.dp)
                                     Surface(
                                         color = CarbonSurface,
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, HairlineBorder)
+                                        shape = castShape,
+                                        border = BorderStroke(1.dp, HairlineBorder),
+                                        modifier = Modifier.bouncyClickable(focusShape = castShape) {
+                                            selectedCastPerson = person
+                                        }
                                     ) {
                                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                                             Text(person.name, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -1410,7 +1471,62 @@ internal fun DetailScreen(
                 }
 
                 if (item.type == "Series") {
-                    item { SectionTitle("Episodes") }
+                    item {
+                        val remainingToDownload = episodes.count { ep ->
+                            val rec = offlineDownloads[ep.id]
+                            rec == null || rec.status == OfflineDownloadRecord.STATUS_FAILED
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = horizontalPad, end = horizontalPad, top = 22.dp, bottom = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Episodes",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = TextPrimary
+                            )
+                            if (episodes.isNotEmpty() && onStartSeasonDownload != null) {
+                                val dlShape = RoundedCornerShape(10.dp)
+                                Surface(
+                                    color = if (remainingToDownload > 0) CinemaAmber.copy(alpha = 0.16f) else CarbonSurface,
+                                    shape = dlShape,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (remainingToDownload > 0) CinemaAmber.copy(alpha = 0.55f) else HairlineBorder
+                                    ),
+                                    modifier = Modifier.bouncyClickable(focusShape = dlShape) {
+                                        externalStatusNote = onStartSeasonDownload(episodes)
+                                    }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (remainingToDownload > 0) Icons.Default.Download else Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = if (remainingToDownload > 0) CinemaAmber else ElectricCyan,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = if (remainingToDownload > 0) {
+                                                "Download Season ($remainingToDownload)"
+                                            } else {
+                                                "Season Downloaded"
+                                            },
+                                            color = if (remainingToDownload > 0) CinemaAmber else ElectricCyan,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     if (isLoadingEpisodes) {
                         items(4) {
@@ -1622,6 +1738,24 @@ internal fun DetailScreen(
                         }
                     }
                 }
+
+                if (similarItems.isNotEmpty()) {
+                    item {
+                        SectionTitle("More Like This", topPad = 24.dp)
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            items(similarItems, key = { "sim-mob-${it.id}" }) { sim ->
+                                ModernPosterCard(
+                                    item = sim,
+                                    modifier = Modifier.width(126.dp),
+                                    onClick = { onSelectItem(sim) }
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             GlassIconButton(
@@ -1681,6 +1815,120 @@ internal fun DetailScreen(
                         db = smbDb
                     )
                     onMetadataUpdated()
+                }
+            }
+        )
+    }
+
+    selectedCastPerson?.let { person ->
+        AlertDialog(
+            onDismissRequest = { selectedCastPerson = null },
+            containerColor = CarbonSurface,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Column {
+                    Text(
+                        text = person.name,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                    val roleText = person.role ?: person.type
+                    if (!roleText.isNullOrBlank()) {
+                        Text(
+                            text = roleText,
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 380.dp)
+                ) {
+                    when {
+                        isLoadingFilmography -> {
+                            CircularProgressIndicator(
+                                color = CinemaAmber,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .align(Alignment.Center)
+                            )
+                        }
+                        castFilmography.isEmpty() -> {
+                            Text(
+                                text = "No other titles found in your library for ${person.name}.",
+                                color = TextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
+                        else -> {
+                            LazyColumn(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(castFilmography, key = { "film-${it.id}" }) { media ->
+                                    val rowShape = RoundedCornerShape(12.dp)
+                                    Surface(
+                                        color = CarbonElevated,
+                                        shape = rowShape,
+                                        border = BorderStroke(1.dp, HairlineBorder),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .bouncyClickable(focusShape = rowShape) {
+                                                selectedCastPerson = null
+                                                onSelectItem(media)
+                                            }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.padding(8.dp)
+                                        ) {
+                                            CinemaArtwork(
+                                                url = media.posterUrl.ifBlank { media.backdropUrl },
+                                                contentDescription = media.name,
+                                                modifier = Modifier
+                                                    .width(46.dp)
+                                                    .aspectRatio(2f / 3f)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = media.name,
+                                                    color = TextPrimary,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val meta = listOfNotNull(
+                                                    media.productionYear?.toString(),
+                                                    media.type,
+                                                    media.origin.label
+                                                ).joinToString(" · ")
+                                                Text(
+                                                    text = meta,
+                                                    color = TextSecondary,
+                                                    fontSize = 11.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedCastPerson = null }) {
+                    Text("Close", color = CinemaAmber, fontWeight = FontWeight.Bold)
                 }
             }
         )
