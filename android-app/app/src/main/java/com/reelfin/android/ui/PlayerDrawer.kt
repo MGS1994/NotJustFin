@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,11 +34,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -71,6 +79,7 @@ import com.reelfin.android.tv.LocalIsTv
 import com.reelfin.android.ui.theme.CarbonElevated
 import com.reelfin.android.ui.theme.CarbonSurface
 import com.reelfin.android.ui.theme.CinemaAmber
+import com.reelfin.android.ui.theme.ElectricCyan
 import com.reelfin.android.ui.theme.FocusHaloWhite
 import com.reelfin.android.ui.theme.GlassSurface
 import com.reelfin.android.ui.theme.HairlineBorder
@@ -135,10 +144,19 @@ internal fun PlayerSettingsDrawer(
     onSeekChapter: (Long) -> Unit,
     onSelectPlaybackSpeed: (Float) -> Unit,
     onSelectSleepOption: (SleepTimerOption) -> Unit,
-    onShowToast: (String) -> Unit
+    onShowToast: (String) -> Unit,
+    episodeSeasons: List<Pair<String, String>> = emptyList(),
+    selectedEpisodeSeasonKey: String? = null,
+    seasonEpisodes: List<UnifiedMediaItem> = emptyList(),
+    isLoadingEpisodes: Boolean = false,
+    episodesError: String? = null,
+    onSelectEpisodeSeason: (String) -> Unit = {},
+    onRetryLoadEpisodes: () -> Unit = {},
+    onSelectEpisode: (UnifiedMediaItem) -> Unit = {}
 ) {
     val closeFocusRequester = remember { FocusRequester() }
     val tabFocusRequesters = remember { List(3) { FocusRequester() } }
+    val currentEpisodeFocusRequester = remember { FocusRequester() }
 
     AnimatedVisibility(
         visible = visible,
@@ -175,7 +193,14 @@ internal fun PlayerSettingsDrawer(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
-                    .width(if (isTv) 400.dp else 348.dp)
+                    .width(
+                        when {
+                            drawerTab == PlayerDrawerTab.EPISODES && isTv -> 440.dp
+                            drawerTab == PlayerDrawerTab.EPISODES -> 372.dp
+                            isTv -> 400.dp
+                            else -> 348.dp
+                        }
+                    )
                     .pointerInput(Unit) {
                         detectTapGestures { /* consume touch inside drawer */ }
                     }
@@ -185,7 +210,7 @@ internal fun PlayerSettingsDrawer(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(if (isTv) 22.dp else 20.dp)
+                        .padding(if (isTv) 22.dp else 18.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -202,11 +227,18 @@ internal fun PlayerSettingsDrawer(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = listOfNotNull(
-                                    telemetry.resolutionTag.takeIf { it.isNotBlank() },
-                                    telemetry.videoCodec.takeIf { it.isNotBlank() },
-                                    telemetry.audioCodec.takeIf { it.isNotBlank() }
-                                ).joinToString(" · "),
+                                text = if (activeTab == PlayerDrawerTab.EPISODES) {
+                                    listOfNotNull(
+                                        initialItem.seriesName?.takeIf { it.isNotBlank() },
+                                        if (seasonEpisodes.isNotEmpty()) "${seasonEpisodes.size} episodes" else null
+                                    ).joinToString(" · ").ifBlank { "Series Episodes" }
+                                } else {
+                                    listOfNotNull(
+                                        telemetry.resolutionTag.takeIf { it.isNotBlank() },
+                                        telemetry.videoCodec.takeIf { it.isNotBlank() },
+                                        telemetry.audioCodec.takeIf { it.isNotBlank() }
+                                    ).joinToString(" · ")
+                                },
                                 color = TextSecondary,
                                 fontSize = if (isTv) 12.sp else 11.sp,
                                 maxLines = 1,
@@ -229,6 +261,14 @@ internal fun PlayerSettingsDrawer(
                                             down = tabFocusRequesters[trackSubTab.coerceIn(0, 2)]
                                         }
                                     },
+                                onClick = onDismiss
+                            )
+                        } else if (activeTab == PlayerDrawerTab.EPISODES) {
+                            MinimalHudIconButton(
+                                icon = Icons.Default.Close,
+                                contentDescription = "Close episodes",
+                                iconSize = 20.dp,
+                                hitSize = 36.dp,
                                 onClick = onDismiss
                             )
                         }
@@ -305,11 +345,12 @@ internal fun PlayerSettingsDrawer(
                         }
                     }
 
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        when (activeTab) {
+                    if (activeTab != PlayerDrawerTab.EPISODES) {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            when (activeTab) {
                             PlayerDrawerTab.TRACKS -> {
                                 if (trackSubTab == 0) {
                                     if ((isOffline || isSmb || !effectiveProfile.isHls) && embeddedAudioTracks.isNotEmpty()) {
@@ -756,9 +797,369 @@ internal fun PlayerSettingsDrawer(
                                     MediaInfoRow(label = k, value = v)
                                 }
                             }
+
+                            PlayerDrawerTab.EPISODES -> Unit
+                        }
+                    }
+                    } else {
+                        val episodesListState = rememberLazyListState()
+                        val activeIndex = remember(seasonEpisodes, initialItem.id) {
+                            seasonEpisodes.indexOfFirst { it.id == initialItem.id }
+                        }
+
+                        LaunchedEffect(selectedEpisodeSeasonKey, seasonEpisodes.size, initialItem.id, visible) {
+                            if (visible && activeIndex >= 0) {
+                                runCatching {
+                                    episodesListState.scrollToItem((activeIndex - 1).coerceAtLeast(0))
+                                }
+                                if (isTv) {
+                                    delay(70)
+                                    runCatching { currentEpisodeFocusRequester.requestFocus() }
+                                }
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                                if (episodeSeasons.size > 1) {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        items(episodeSeasons, key = { it.first }) { (seasonKey, label) ->
+                                            DrawerMiniPill(
+                                                label = label,
+                                                highlight = seasonKey == selectedEpisodeSeasonKey,
+                                                onClick = { onSelectEpisodeSeason(seasonKey) }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                when {
+                                    isLoadingEpisodes && seasonEpisodes.isEmpty() -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    color = CinemaAmber,
+                                                    strokeWidth = 2.5.dp,
+                                                    modifier = Modifier.size(28.dp)
+                                                )
+                                                Text(
+                                                    text = "Loading episodes...",
+                                                    color = TextSecondary,
+                                                    fontSize = 13.sp
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    episodesError != null && seasonEpisodes.isEmpty() -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                                modifier = Modifier.padding(horizontal = 16.dp)
+                                            ) {
+                                                Text(
+                                                    text = episodesError,
+                                                    color = TextSecondary,
+                                                    fontSize = 13.sp
+                                                )
+                                                DrawerMiniPill(
+                                                    label = "Retry",
+                                                    highlight = true,
+                                                    onClick = onRetryLoadEpisodes
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    seasonEpisodes.isEmpty() -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "No other episodes available for this season.",
+                                                color = TextSecondary,
+                                                fontSize = 13.sp
+                                            )
+                                        }
+                                    }
+
+                                    else -> {
+                                        LazyColumn(
+                                            state = episodesListState,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f)
+                                        ) {
+                                            itemsIndexed(
+                                                seasonEpisodes,
+                                                key = { _, ep -> ep.id }
+                                            ) { idx, ep ->
+                                                val isCurrent = ep.id == initialItem.id
+                                                DrawerEpisodeCard(
+                                                    episode = ep,
+                                                    isCurrent = isCurrent,
+                                                    modifier = if (isCurrent || (activeIndex < 0 && idx == 0)) {
+                                                        Modifier.focusRequester(currentEpisodeFocusRequester)
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                    onClick = {
+                                                        if (isCurrent) {
+                                                            onDismiss()
+                                                        } else {
+                                                            onSelectEpisode(ep)
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerEpisodeCard(
+    episode: UnifiedMediaItem,
+    isCurrent: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val isTv = LocalIsTv.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = when {
+            pressed -> 0.97f
+            focused && isTv -> 1.02f
+            else -> 1f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "drawerEpisodeScale"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            focused && isTv -> FocusHaloWhite
+            isCurrent -> CinemaAmber.copy(alpha = 0.16f)
+            else -> CarbonElevated.copy(alpha = 0.65f)
+        },
+        label = "drawerEpisodeBg"
+    )
+    val titleColor = if (focused && isTv) ObsidianBg else TextPrimary
+    val metaColor = if (focused && isTv) ObsidianBg.copy(alpha = 0.72f) else TextSecondary
+
+    val progressFraction = when {
+        episode.playedPercentage > 1.0 && episode.playedPercentage < 95.0 ->
+            (episode.playedPercentage / 100.0).toFloat().coerceIn(0f, 1f)
+        episode.runtimeSeconds > 0L && episode.playbackPositionSeconds > 15L && !episode.isPlayed ->
+            (episode.playbackPositionSeconds.toFloat() / episode.runtimeSeconds.toFloat()).coerceIn(0f, 1f)
+        else -> 0f
+    }
+
+    val epTag = when {
+        episode.seasonNumber != null && episode.episodeNumber != null ->
+            "S${episode.seasonNumber} E${episode.episodeNumber}"
+        episode.episodeNumber != null ->
+            "Episode ${episode.episodeNumber}"
+        else -> null
+    }
+    val runtimeMin = (episode.runtimeSeconds / 60L).takeIf { it > 0L }?.let { "${it}m" }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .then(
+                if (isTv) {
+                    Modifier.focusProperties {
+                        left = FocusRequester.Cancel
+                        right = FocusRequester.Cancel
+                    }
+                } else Modifier
+            )
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgColor)
+            .border(
+                width = when {
+                    focused && isTv -> 2.dp
+                    isCurrent -> 1.25.dp
+                    else -> 1.dp
+                },
+                color = when {
+                    focused && isTv -> FocusHaloWhite
+                    isCurrent -> CinemaAmber.copy(alpha = 0.75f)
+                    else -> HairlineBorder
+                },
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(if (isTv) 124.dp else 108.dp)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(9.dp))
+                .background(CarbonSurface)
+        ) {
+            val thumbUrl = episode.backdropUrl.ifBlank { episode.posterUrl }
+            CinemaArtwork(
+                url = thumbUrl,
+                contentDescription = episode.name,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.58f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    tint = if (isCurrent) CinemaAmber else Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            if (episode.isPlayed) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(ElectricCyan),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = "Watched",
+                        tint = ObsidianBg,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+            if (progressFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(Color.Black.copy(alpha = 0.6f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progressFraction)
+                            .height(3.dp)
+                            .background(if (isCurrent) CinemaAmber else ElectricCyan)
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (!epTag.isNullOrBlank()) {
+                    Text(
+                        text = epTag,
+                        color = if (focused && isTv) ObsidianBg else if (isCurrent) CinemaAmber else ElectricCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (isCurrent) {
+                    Surface(
+                        color = if (focused && isTv) ObsidianBg.copy(alpha = 0.16f) else CinemaAmber.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(5.dp)
+                    ) {
+                        Text(
+                            text = "NOW PLAYING",
+                            color = if (focused && isTv) ObsidianBg else CinemaAmber,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.4.sp,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                        )
+                    }
+                } else if (!runtimeMin.isNullOrBlank()) {
+                    Text(
+                        text = "· $runtimeMin",
+                        color = metaColor,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            Text(
+                text = episode.name,
+                color = titleColor,
+                fontSize = if (isTv) 13.5.sp else 13.sp,
+                fontWeight = if (isCurrent || (focused && isTv)) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (!episode.overview.isNullOrBlank()) {
+                Text(
+                    text = episode.overview,
+                    color = metaColor,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 14.sp
+                )
             }
         }
     }

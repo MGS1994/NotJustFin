@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
@@ -659,6 +660,8 @@ internal fun PlayerCinemaHud(
     onScrubEnd: (Long) -> Unit,
     onToggleElapsedTime: () -> Unit,
     onOpenDrawer: (PlayerDrawerTab) -> Unit,
+    showEpisodesButton: Boolean = false,
+    episodesFocusRequester: FocusRequester? = null,
     isCastAvailable: Boolean = false,
     isCastConnected: Boolean = false,
     onOpenCast: () -> Unit = {}
@@ -1182,10 +1185,32 @@ internal fun PlayerCinemaHud(
                                             up = timelineFocusRequester
                                             down = FocusRequester.Cancel
                                             left = streamFocusRequester
-                                            right = infoFocusRequester
+                                            right = if (showEpisodesButton && episodesFocusRequester != null) {
+                                                episodesFocusRequester
+                                            } else {
+                                                infoFocusRequester
+                                            }
                                         },
                                     onClick = { onOpenDrawer(PlayerDrawerTab.TRACKS) }
                                 )
+
+                                if (showEpisodesButton && episodesFocusRequester != null) {
+                                    TvPlayerPillButton(
+                                        icon = Icons.Default.VideoLibrary,
+                                        label = "Episodes",
+                                        active = false,
+                                        onFocused = onHudFocusActivity,
+                                        modifier = Modifier
+                                            .focusRequester(episodesFocusRequester)
+                                            .focusProperties {
+                                                up = timelineFocusRequester
+                                                down = FocusRequester.Cancel
+                                                left = subtitlesFocusRequester
+                                                right = infoFocusRequester
+                                            },
+                                        onClick = { onOpenDrawer(PlayerDrawerTab.EPISODES) }
+                                    )
+                                }
 
                                 TvPlayerPillButton(
                                     icon = Icons.Default.Info,
@@ -1201,7 +1226,11 @@ internal fun PlayerCinemaHud(
                                                 timelineFocusRequester
                                             }
                                             down = FocusRequester.Cancel
-                                            left = subtitlesFocusRequester
+                                            left = if (showEpisodesButton && episodesFocusRequester != null) {
+                                                episodesFocusRequester
+                                            } else {
+                                                subtitlesFocusRequester
+                                            }
                                             right = FocusRequester.Cancel
                                         },
                                     onClick = { onOpenDrawer(PlayerDrawerTab.INFO) }
@@ -1305,6 +1334,32 @@ internal fun PlayerCinemaHud(
                                         tint = CinemaAmber,
                                         modifier = Modifier.size(16.dp)
                                     )
+                                }
+
+                                if (showEpisodesButton) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .bouncyClickable(scaleDown = 0.92f) {
+                                                onOpenDrawer(PlayerDrawerTab.EPISODES)
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.VideoLibrary,
+                                            contentDescription = "Episodes list",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = "Episodes",
+                                            color = Color.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
 
                                 MinimalHudIconButton(

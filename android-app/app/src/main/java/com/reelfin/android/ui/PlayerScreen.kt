@@ -85,7 +85,9 @@ import com.reelfin.android.data.OfflineDownloadManager
 import com.reelfin.android.data.PlaybackPreferences
 import com.reelfin.android.data.PlaybackProgressPayload
 import com.reelfin.android.data.ServerSession
+import com.reelfin.android.data.SmbShareConfig
 import com.reelfin.android.data.UnifiedMediaItem
+import com.reelfin.android.data.UnifiedMediaMapper
 import com.reelfin.android.player.ActivePlayerEngine
 import com.reelfin.android.player.AudioBoostController
 import com.reelfin.android.player.CinemaFormatBadge
@@ -113,6 +115,7 @@ import com.reelfin.android.smb.OpenMetadataClient
 import com.reelfin.android.smb.SmbCatalogDatabase
 import com.reelfin.android.smb.SmbClientManager
 import com.reelfin.android.notifications.PlaybackNotificationController
+import com.reelfin.android.smb.OfflineDownloadRecord
 import com.reelfin.android.smb.SmbDataSourceFactory
 import com.reelfin.android.smb.SmbMediaRecord
 import com.reelfin.android.tv.LocalIsTv
@@ -134,6 +137,7 @@ import java.util.concurrent.atomic.AtomicReference
 fun PlayerScreen(
     jellyfinSession: ServerSession?,
     smbDb: SmbCatalogDatabase,
+    smbShares: List<SmbShareConfig> = emptyList(),
     initialItem: UnifiedMediaItem,
     nextEpisode: UnifiedMediaItem? = null,
     startFromBeginning: Boolean = false,
@@ -161,6 +165,7 @@ fun PlayerScreen(
     val sleepFocusRequester = remember { FocusRequester() }
     val streamFocusRequester = remember { FocusRequester() }
     val subtitlesFocusRequester = remember { FocusRequester() }
+    val episodesFocusRequester = remember { FocusRequester() }
     val infoFocusRequester = remember { FocusRequester() }
     val skipPillFocusRequester = remember { FocusRequester() }
     val upNextPlayFocusRequester = remember { FocusRequester() }
@@ -313,6 +318,59 @@ fun PlayerScreen(
     var hudInteractionTick by remember { mutableIntStateOf(0) }
     var drawerTab by remember(initialItem.id) { mutableStateOf<PlayerDrawerTab?>(null) }
     var trackSubTab by remember { mutableIntStateOf(0) }
+
+    // In-player Episodes Drawer state (cached across consecutive episodes of the same series)
+    val activeSeriesId = (jfItem ?: initialItem.jellyfinItem)?.seriesId
+        ?.takeIf { it.isNotBlank() }
+        ?: initialItem.seriesId?.takeIf { it.isNotBlank() }
+    val isEpisodeSession = remember(
+        initialItem.id,
+        initialItem.type,
+        initialItem.smbSeriesKey,
+        initialItem.seriesName,
+        initialItem.episodeNumber,
+        activeSeriesId,
+        isOffline,
+        onPlayNext
+    ) {
+        onPlayNext != null && (
+            initialItem.type.equals("Episode", ignoreCase = true) ||
+                !initialItem.smbSeriesKey.isNullOrBlank() ||
+                !activeSeriesId.isNullOrBlank() ||
+                (isOffline && !initialItem.seriesName.isNullOrBlank() && initialItem.episodeNumber != null)
+            )
+    }
+    val seriesIdentityKey = remember(
+        isOffline,
+        isSmb,
+        activeSeriesId,
+        initialItem.smbSeriesKey,
+        initialItem.seriesName,
+        initialItem.id
+    ) {
+        when {
+            isOffline -> "offline:${initialItem.seriesName?.trim()?.lowercase().orEmpty()}"
+            isSmb -> "smb:${initialItem.smbSeriesKey ?: initialItem.seriesName?.trim()?.lowercase().orEmpty()}"
+            !activeSeriesId.isNullOrBlank() -> "jf:$activeSeriesId"
+            else -> "item:${initialItem.id}"
+        }
+    }
+    var episodeSeasons by remember(seriesIdentityKey) {
+        mutableStateOf<List<Pair<String, String>>>(emptyList())
+    }
+    var selectedEpisodeSeasonKey by remember(seriesIdentityKey) {
+        mutableStateOf<String?>(null)
+    }
+    var episodesBySeasonMap by remember(seriesIdentityKey) {
+        mutableStateOf<Map<String, List<UnifiedMediaItem>>>(emptyMap())
+    }
+    var isLoadingEpisodes by remember(seriesIdentityKey) { mutableStateOf(false) }
+    var episodesError by remember(seriesIdentityKey) { mutableStateOf<String?>(null) }
+    var episodesReloadTick by remember(seriesIdentityKey) { mutableIntStateOf(0) }
+    var lastHandledReloadTick by remember(seriesIdentityKey) { mutableIntStateOf(0) }
+    var lastSyncedEpisodeIdForDrawer by remember(seriesIdentityKey) { mutableStateOf<String?>(null) }
+    var pausedByEpisodesDrawer by remember(initialItem.id) { mutableStateOf(false) }
+    var previousDrawerTab by remember(initialItem.id) { mutableStateOf<PlayerDrawerTab?>(null) }
     var showElapsedTime by remember { mutableStateOf(false) }
     var toastLabel by remember { mutableStateOf<String?>(null) }
     var lastLoadedItemId by remember { mutableStateOf<String?>(null) }
@@ -2088,6 +2146,7 @@ fun PlayerScreen(
                         PlayerDrawerTab.SPEED -> speedFocusRequester
                         PlayerDrawerTab.SLEEP -> sleepFocusRequester
                         PlayerDrawerTab.TRACKS -> subtitlesFocusRequester
+                        PlayerDrawerTab.EPISODES -> if (isEpisodeSession) episodesFocusRequester else infoFocusRequester
                         PlayerDrawerTab.INFO -> infoFocusRequester
                         null -> playPauseFocusRequester
                     }
@@ -2101,6 +2160,244 @@ fun PlayerScreen(
             }
         }
         runCatching { target.requestFocus() }
+    }
+
+    // Auto-pause playback while browsing the Episodes drawer, and smartly resume on dismiss
+    // only if playback was active beforehand (preserving manual pause).
+    LaunchedEffect(drawerTab, initialItem.id) {
+        val prev = previousDrawerTab
+        if (drawerTab == PlayerDrawerTab.EPISODES && prev != PlayerDrawerTab.EPISODES) {
+            val wasPlaying = isActivePlaying() || isPlaying
+            if (wasPlaying) {
+                pausedByEpisodesDrawer = true
+                pauseActivePlayer()
+            } else {
+                pausedByEpisodesDrawer = false
+            }
+        } else if (prev == PlayerDrawerTab.EPISODES && drawerTab != PlayerDrawerTab.EPISODES) {
+            if (pausedByEpisodesDrawer) {
+                pausedByEpisodesDrawer = false
+                if (!exitRequested && playerError == null && !sleepEndedPlayback) {
+                    playActivePlayer()
+                }
+            }
+        }
+        previousDrawerTab = drawerTab
+    }
+
+    // Lazy-load series seasons & episodes when the Episodes drawer is opened (Jellyfin, SMB, Offline)
+    LaunchedEffect(
+        drawerTab == PlayerDrawerTab.EPISODES,
+        isEpisodeSession,
+        seriesIdentityKey,
+        initialItem.id,
+        selectedEpisodeSeasonKey,
+        episodesReloadTick
+    ) {
+        if (drawerTab != PlayerDrawerTab.EPISODES || !isEpisodeSession) return@LaunchedEffect
+
+        val episodeChangedSinceSync = lastSyncedEpisodeIdForDrawer != initialItem.id
+        if (episodeChangedSinceSync) {
+            lastSyncedEpisodeIdForDrawer = initialItem.id
+        }
+
+        if (isOffline) {
+            isLoadingEpisodes = true
+            episodesError = null
+            try {
+                val targetSeries = initialItem.seriesName?.trim().orEmpty()
+                val completed = OfflineDownloadManager.downloads.value.values
+                    .filter { rec ->
+                        rec.status == OfflineDownloadRecord.STATUS_COMPLETED &&
+                            rec.mediaType.equals("Episode", ignoreCase = true) &&
+                            (targetSeries.isNotBlank() && rec.seriesName.equals(targetSeries, ignoreCase = true) ||
+                                rec.itemId == initialItem.id)
+                    }
+                    .map { OfflineDownloadManager.toPlayableMediaItem(it) }
+                    .let { list ->
+                        if (list.any { it.id == initialItem.id }) list else list + initialItem
+                    }
+                val grouped = completed.groupBy { it.seasonNumber ?: 1 }
+                val sortedSeasonNums = grouped.keys.sortedWith(compareBy { if (it <= 0) Int.MAX_VALUE else it })
+                val seasons = sortedSeasonNums.map { sNum ->
+                    "S$sNum" to (if (sNum <= 0) "Specials" else "Season $sNum")
+                }
+                val mapped = sortedSeasonNums.associate { sNum ->
+                    val eps = grouped[sNum].orEmpty().sortedWith(
+                        compareBy<UnifiedMediaItem>({ it.episodeNumber ?: Int.MAX_VALUE }, { it.name.lowercase() })
+                    )
+                    "S$sNum" to eps
+                }
+                episodeSeasons = seasons
+                episodesBySeasonMap = mapped
+                val curSeasonKey = "S${initialItem.seasonNumber ?: 1}"
+                if (episodeChangedSinceSync || selectedEpisodeSeasonKey == null || selectedEpisodeSeasonKey !in mapped.keys) {
+                    selectedEpisodeSeasonKey = if (curSeasonKey in mapped.keys) curSeasonKey else seasons.firstOrNull()?.first
+                }
+            } catch (t: Throwable) {
+                episodesError = t.message ?: "Unable to load downloaded episodes"
+            } finally {
+                isLoadingEpisodes = false
+            }
+            return@LaunchedEffect
+        }
+
+        if (isSmb) {
+            isLoadingEpisodes = true
+            episodesError = null
+            try {
+                val sharesById = smbShares.associateBy { it.id }
+                val smbEps = withContext(Dispatchers.IO) {
+                    val targetSeriesKey = initialItem.smbSeriesKey?.takeIf { it.isNotBlank() }
+                    val targetSeriesTitle = initialItem.seriesName?.trim()?.takeIf { it.isNotBlank() }
+                    smbDb.getAllMediaItems()
+                        .filter { rec ->
+                            rec.mediaType.equals("Episode", ignoreCase = true) && when {
+                                targetSeriesKey != null -> rec.seriesKey == targetSeriesKey
+                                targetSeriesTitle != null -> rec.seriesTitle.equals(targetSeriesTitle, ignoreCase = true)
+                                else -> rec.id == initialItem.id
+                            }
+                        }
+                        .map { rec ->
+                            UnifiedMediaMapper.fromSmbRecord(rec, sharesById[rec.shareId] ?: initialItem.smbShare)
+                        }
+                }
+                val allEps = if (smbEps.any { it.id == initialItem.id }) smbEps else smbEps + initialItem
+                val grouped = allEps.groupBy { it.seasonNumber ?: 1 }
+                val sortedSeasonNums = grouped.keys.sortedWith(compareBy { if (it <= 0) Int.MAX_VALUE else it })
+                val seasons = sortedSeasonNums.map { sNum ->
+                    "S$sNum" to (if (sNum <= 0) "Specials" else "Season $sNum")
+                }
+                val mapped = sortedSeasonNums.associate { sNum ->
+                    val eps = grouped[sNum].orEmpty().sortedWith(
+                        compareBy<UnifiedMediaItem>({ it.episodeNumber ?: Int.MAX_VALUE }, { it.name.lowercase() })
+                    )
+                    "S$sNum" to eps
+                }
+                episodeSeasons = seasons
+                episodesBySeasonMap = mapped
+                val curSeasonKey = "S${initialItem.seasonNumber ?: 1}"
+                if (episodeChangedSinceSync || selectedEpisodeSeasonKey == null || selectedEpisodeSeasonKey !in mapped.keys) {
+                    selectedEpisodeSeasonKey = if (curSeasonKey in mapped.keys) curSeasonKey else seasons.firstOrNull()?.first
+                }
+            } catch (t: Throwable) {
+                episodesError = t.message ?: "Unable to load SMB episodes"
+            } finally {
+                isLoadingEpisodes = false
+            }
+            return@LaunchedEffect
+        }
+
+        val session = jellyfinSession
+        if (session == null) {
+            episodesError = "Not connected to Jellyfin"
+            return@LaunchedEffect
+        }
+
+        val forceRefresh = episodesReloadTick != lastHandledReloadTick
+        if (forceRefresh) {
+            lastHandledReloadTick = episodesReloadTick
+        }
+        val currentTargetKey = selectedEpisodeSeasonKey
+        if (!episodeChangedSinceSync &&
+            !forceRefresh &&
+            episodeSeasons.isNotEmpty() &&
+            currentTargetKey != null &&
+            episodesBySeasonMap.containsKey(currentTargetKey)
+        ) {
+            return@LaunchedEffect
+        }
+
+        isLoadingEpisodes = true
+        episodesError = null
+        try {
+            val api = JellyfinClient.api(session.serverUrl)
+            val auth = JellyfinClient.authHeader(session.accessToken)
+            var currentJf = jfItem ?: initialItem.jellyfinItem
+            var resolvedSeriesId = currentJf?.seriesId?.takeIf { it.isNotBlank() }
+                ?: initialItem.seriesId?.takeIf { it.isNotBlank() }
+            var resolvedSeasonId = currentJf?.seasonId?.takeIf { it.isNotBlank() }
+
+            if (resolvedSeriesId == null) {
+                val hydrated = withContext(Dispatchers.IO) {
+                    api.getItemDetail(auth, session.userId, initialItem.id)
+                }
+                currentJf = hydrated
+                if (jfItem == null) jfItem = hydrated
+                resolvedSeriesId = hydrated.seriesId?.takeIf { it.isNotBlank() }
+                resolvedSeasonId = hydrated.seasonId?.takeIf { it.isNotBlank() }
+            }
+
+            if (resolvedSeriesId.isNullOrBlank()) {
+                episodesError = "Series information unavailable"
+                return@LaunchedEffect
+            }
+
+            var seasonsList = episodeSeasons
+            var matchedSeasonIdByNumber: String? = null
+            if (seasonsList.isEmpty() || forceRefresh) {
+                val seasonsResp = withContext(Dispatchers.IO) {
+                    api.getSeriesSeasons(auth, resolvedSeriesId, session.userId)
+                }
+                val rawSeasons = seasonsResp.items
+                matchedSeasonIdByNumber = rawSeasons.firstOrNull { s ->
+                    initialItem.seasonNumber != null && s.episodeNumber == initialItem.seasonNumber
+                }?.id
+                seasonsList = if (rawSeasons.isNotEmpty()) {
+                    rawSeasons.map { season ->
+                        val label = season.name.takeIf { it.isNotBlank() && it != "Untitled" }
+                            ?: season.episodeNumber?.let { if (it <= 0) "Specials" else "Season $it" }
+                            ?: "Season"
+                        season.id to label
+                    }
+                } else {
+                    listOf("__ALL__" to "All Episodes")
+                }
+                episodeSeasons = seasonsList
+            }
+
+            val desiredSeasonKey = when {
+                !episodeChangedSinceSync && selectedEpisodeSeasonKey != null &&
+                    seasonsList.any { it.first == selectedEpisodeSeasonKey } -> selectedEpisodeSeasonKey
+                resolvedSeasonId != null && seasonsList.any { it.first == resolvedSeasonId } -> resolvedSeasonId
+                matchedSeasonIdByNumber != null && seasonsList.any { it.first == matchedSeasonIdByNumber } -> matchedSeasonIdByNumber
+                else -> {
+                    val fromCache = episodesBySeasonMap.entries.firstOrNull { (_, eps) ->
+                        eps.any { it.id == initialItem.id }
+                    }?.key
+                    fromCache ?: seasonsList.firstOrNull()?.first
+                }
+            }
+
+            if (desiredSeasonKey != selectedEpisodeSeasonKey) {
+                selectedEpisodeSeasonKey = desiredSeasonKey
+            }
+
+            if (desiredSeasonKey != null && (forceRefresh || !episodesBySeasonMap.containsKey(desiredSeasonKey))) {
+                val epResp = withContext(Dispatchers.IO) {
+                    api.getSeriesEpisodes(
+                        authHeader = auth,
+                        seriesId = resolvedSeriesId,
+                        userId = session.userId,
+                        seasonId = desiredSeasonKey.takeUnless { it == "__ALL__" }
+                    )
+                }
+                val mappedEps = epResp.items
+                    .map { UnifiedMediaMapper.fromJellyfin(session, it) }
+                    .sortedWith(
+                        compareBy<UnifiedMediaItem>(
+                            { it.seasonNumber ?: 0 },
+                            { it.episodeNumber ?: Int.MAX_VALUE },
+                            { it.name.lowercase() }
+                        )
+                    )
+                episodesBySeasonMap = episodesBySeasonMap + (desiredSeasonKey to mappedEps)
+            }
+        } catch (t: Throwable) {
+            episodesError = t.message ?: "Unable to load episodes"
+        } finally {
+            isLoadingEpisodes = false
+        }
     }
 
     LaunchedEffect(showUpNext, playbackPreferences.autoPlayNextEpisode, initialItem.id) {
@@ -2572,6 +2869,8 @@ fun PlayerScreen(
             sleepFocusRequester = sleepFocusRequester,
             streamFocusRequester = streamFocusRequester,
             subtitlesFocusRequester = subtitlesFocusRequester,
+            showEpisodesButton = isEpisodeSession,
+            episodesFocusRequester = if (isTv && isEpisodeSession) episodesFocusRequester else null,
             infoFocusRequester = infoFocusRequester,
             skipPillFocusRequester = skipPillFocusRequester,
             isSkipPillVisible = isSkipPillVisible,
@@ -2785,6 +3084,37 @@ fun PlayerScreen(
             playbackSpeed = playbackSpeed,
             sleepOption = sleepOption,
             initialItem = initialItem,
+            episodeSeasons = episodeSeasons,
+            selectedEpisodeSeasonKey = selectedEpisodeSeasonKey,
+            seasonEpisodes = selectedEpisodeSeasonKey?.let { episodesBySeasonMap[it] }.orEmpty(),
+            isLoadingEpisodes = isLoadingEpisodes,
+            episodesError = episodesError,
+            onSelectEpisodeSeason = { seasonKey ->
+                selectedEpisodeSeasonKey = seasonKey
+            },
+            onRetryLoadEpisodes = {
+                episodesError = null
+                episodesReloadTick++
+            },
+            onSelectEpisode = { chosen ->
+                if (chosen.id == initialItem.id) {
+                    drawerTab = null
+                } else {
+                    val curPos = currentActivePositionMs().coerceAtLeast(0L)
+                    val curDur = currentActiveDurationMs().coerceAtLeast(durationMs)
+                    if (curPos > 0L) {
+                        latestPositionRef.set(curPos)
+                        positionMs = curPos
+                    }
+                    if (curDur > 0L) {
+                        latestDurationRef.set(curDur)
+                    }
+                    pausedByEpisodesDrawer = false
+                    drawerTab = null
+                    hudInteractionTick++
+                    onPlayNext?.invoke(chosen)
+                }
+            },
             onDismiss = { drawerTab = null },
             onSelectEmbeddedAudio = { opt ->
                 if (isUsingMpv) {

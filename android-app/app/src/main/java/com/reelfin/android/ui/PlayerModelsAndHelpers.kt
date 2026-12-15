@@ -38,6 +38,7 @@ internal enum class StreamProfile(
 
 internal enum class PlayerDrawerTab(val label: String) {
     TRACKS("Audio & Subtitles"),
+    EPISODES("Episodes"),
     SETTINGS("Playback & Quality"),
     SPEED("Playback Speed"),
     SLEEP("Sleep Timer"),

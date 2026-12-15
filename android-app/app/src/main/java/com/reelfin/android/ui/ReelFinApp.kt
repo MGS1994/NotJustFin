@@ -284,6 +284,7 @@ fun ReelFinApp(
             is AppRoute.Player -> PlayerScreen(
                 jellyfinSession = route.session,
                 smbDb = vm.smbDb,
+                smbShares = state.smbShares,
                 initialItem = route.playback.item,
                 nextEpisode = route.playback.nextEpisode,
                 startFromBeginning = route.playback.startFromBeginning,
