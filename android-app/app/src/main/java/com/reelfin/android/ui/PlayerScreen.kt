@@ -1,5 +1,6 @@
 package com.reelfin.android.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
@@ -93,6 +94,7 @@ import com.reelfin.android.data.SeriesTrackMemoryResolver
 import com.reelfin.android.data.SeriesTrackPreference
 import com.reelfin.android.data.ServerSession
 import com.reelfin.android.data.SmbShareConfig
+import com.reelfin.android.data.TrackMatchCandidate
 import com.reelfin.android.data.UnifiedMediaItem
 import com.reelfin.android.data.UnifiedMediaMapper
 import com.reelfin.android.player.ActivePlayerEngine
@@ -157,7 +159,7 @@ fun PlayerScreen(
     isCastConnected: Boolean = false,
     onCastCurrentPlayback: (UnifiedMediaItem, Long) -> Unit = { _, _ -> },
     onGetSeriesTrackMemory: (String) -> SeriesTrackPreference? = { null },
-    onSaveSeriesTrackMemory: (String, String?, String?) -> Unit = { _, _, _ -> },
+    onSaveSeriesTrackMemory: (String, String?, String?, String?, String?) -> Unit = { _, _, _, _, _ -> },
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -213,6 +215,7 @@ fun PlayerScreen(
     var mpvController by remember(initialItem.id) { mutableStateOf<MpvPlayerController?>(null) }
     var mpvState by remember(initialItem.id) { mutableStateOf(MpvPlaybackState()) }
     val latestMpvController = remember { AtomicReference<MpvPlayerController?>(null) }
+    val activeInAppSmbProxyUrlRef = remember(initialItem.id) { AtomicReference<String?>(null) }
 
     val initialRouting = remember(
         initialItem.id,
@@ -328,6 +331,8 @@ fun PlayerScreen(
     // Live ExoPlayer tracks & telemetry (scoped per episode so previous episode tracks never leak)
     var embeddedAudioTracks by remember(initialItem.id) { mutableStateOf<List<EmbeddedTrackOption>>(emptyList()) }
     var embeddedSubtitleTracks by remember(initialItem.id) { mutableStateOf<List<EmbeddedTrackOption>>(emptyList()) }
+    var appliedAudioDisambiguation by remember(initialItem.id, isUsingMpv) { mutableStateOf(false) }
+    var appliedSubDisambiguation by remember(initialItem.id, isUsingMpv) { mutableStateOf(false) }
     var telemetry by remember(initialItem.id) {
         mutableStateOf(
             LiveMediaTelemetry(
@@ -1030,6 +1035,7 @@ fun PlayerScreen(
                 if (capPos > 0L) latestPositionRef.set(capPos)
                 if (capDur > 0L) latestDurationRef.set(capDur)
                 controller.release()
+                SmbProxyForegroundService.unregisterInAppStream(activeInAppSmbProxyUrlRef.getAndSet(null))
                 if (latestMpvController.get() === controller) {
                     latestMpvController.set(null)
                 }
@@ -1126,6 +1132,7 @@ fun PlayerScreen(
                     playerError = "Could not open SMB stream in Built-in MPV (${err.message ?: "connection error"})."
                     return@LaunchedEffect
                 }
+                activeInAppSmbProxyUrlRef.set(proxyUrl)
                 val smbSubsForMpv = buildList {
                     cachedSubs.forEach { add(it.localFile.absolutePath to it.label) }
                     pickedLocalSub?.takeIf { File(it.localPath).exists() }?.let { picked ->
@@ -1295,7 +1302,8 @@ fun PlayerScreen(
                 label = t.label,
                 selected = t.selected,
                 mpvTrackId = t.id,
-                language = t.language
+                language = t.language,
+                trackTitle = t.rawTitle
             )
         }
         embeddedSubtitleTracks = mpvState.subtitleTracks.map { t ->
@@ -1305,7 +1313,8 @@ fun PlayerScreen(
                 label = t.label,
                 selected = t.selected,
                 mpvTrackId = t.id,
-                language = t.language
+                language = t.language,
+                trackTitle = t.rawTitle
             )
         }
         if (isSmb && (finalRes.isNotBlank() || finalHdr.isNotBlank() || finalAudio.isNotBlank())) {
@@ -1355,6 +1364,9 @@ fun PlayerScreen(
         retryCounter
     ) {
         if (isUsingMpv) return@LaunchedEffect
+        activeInAppSmbProxyUrlRef.getAndSet(null)?.let { oldProxyUrl ->
+            SmbProxyForegroundService.unregisterInAppStream(oldProxyUrl)
+        }
 
         val isEpisodeSwitch = lastLoadedItemId != initialItem.id
         lastLoadedItemId = initialItem.id
@@ -1894,7 +1906,8 @@ fun PlayerScreen(
                                             trackIndex = i,
                                             label = title,
                                             selected = group.isTrackSelected(i),
-                                            language = fmt.language
+                                            language = fmt.language,
+                                            trackTitle = fmt.label?.trim()?.takeIf { it.isNotBlank() }
                                         )
                                     )
                                 }
@@ -1914,7 +1927,8 @@ fun PlayerScreen(
                                             trackIndex = i,
                                             label = label,
                                             selected = selected,
-                                            language = fmt.language
+                                            language = fmt.language,
+                                            trackTitle = fmt.label?.trim()?.takeIf { it.isNotBlank() }
                                         )
                                     )
                                 }
@@ -2119,6 +2133,98 @@ fun PlayerScreen(
                 playSessionId = itemPlaySessionIdRef.get(),
                 wasTranscoding = itemWasTranscodingRef.get()
             )
+            SmbProxyForegroundService.unregisterInAppStream(activeInAppSmbProxyUrlRef.getAndSet(null))
+        }
+    }
+
+    // Post-load title-aware track disambiguation (distinguishes Signs & Songs vs Full Subtitles or `und` tracks)
+    LaunchedEffect(initialItem.id, isUsingMpv, embeddedAudioTracks, rememberedSeriesTrack) {
+        if (appliedAudioDisambiguation || embeddedAudioTracks.isEmpty()) return@LaunchedEffect
+        val audioHint = rememberedSeriesTrack?.audioTitleHint?.takeIf { it.isNotBlank() }
+        val prefAudio = effectivePreferredAudioLang
+        if (audioHint != null || (rememberedSeriesTrack?.audioLanguage != null && prefAudio != "auto")) {
+            val candidates = embeddedAudioTracks.mapIndexed { idx, opt ->
+                TrackMatchCandidate(
+                    index = idx,
+                    language = opt.language,
+                    title = opt.trackTitle ?: opt.label
+                )
+            }
+            val match = SeriesTrackMemoryResolver.findBestMatchingTrack(
+                candidates = candidates,
+                preferredLanguage = prefAudio,
+                titleHint = audioHint
+            )
+            appliedAudioDisambiguation = true
+            val target = match?.let { embeddedAudioTracks.getOrNull(it.index) }
+            if (target != null && !target.selected) {
+                if (isUsingMpv) {
+                    target.mpvTrackId?.let { mpvController?.selectAudioTrack(it) }
+                } else {
+                    target.group?.let { grp ->
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, target.trackIndex))
+                            .build()
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(
+        initialItem.id,
+        isUsingMpv,
+        embeddedSubtitleTracks,
+        rememberedSeriesTrack,
+        pickedLocalSub,
+        selectedExternalSubIndex
+    ) {
+        if (appliedSubDisambiguation || pickedLocalSub != null || selectedExternalSubIndex != null) {
+            return@LaunchedEffect
+        }
+        val prefSub = effectivePreferredSubLang
+        val subHint = rememberedSeriesTrack?.subtitleTitleHint?.takeIf { it.isNotBlank() }
+        if (prefSub == "off") {
+            if (embeddedSubtitleTracks.any { it.selected }) {
+                appliedSubDisambiguation = true
+                if (isUsingMpv) {
+                    mpvController?.disableSubtitles()
+                } else {
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .build()
+                }
+            }
+        } else if (embeddedSubtitleTracks.isNotEmpty() && (subHint != null || rememberedSeriesTrack?.subtitleLanguage != null)) {
+            val candidates = embeddedSubtitleTracks.mapIndexed { idx, opt ->
+                TrackMatchCandidate(
+                    index = idx,
+                    language = opt.language,
+                    title = opt.trackTitle ?: opt.label
+                )
+            }
+            val match = SeriesTrackMemoryResolver.findBestMatchingTrack(
+                candidates = candidates,
+                preferredLanguage = prefSub,
+                titleHint = subHint
+            )
+            appliedSubDisambiguation = true
+            val target = match?.let { embeddedSubtitleTracks.getOrNull(it.index) }
+            if (target != null && !target.selected) {
+                if (isUsingMpv) {
+                    target.mpvTrackId?.let { mpvController?.selectSubtitleTrack(it) }
+                } else {
+                    target.group?.let { grp ->
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, target.trackIndex))
+                            .build()
+                    }
+                }
+            }
         }
     }
 
@@ -3293,7 +3399,13 @@ fun PlayerScreen(
             onDismiss = { drawerTab = null },
             pickedLocalSubName = pickedLocalSub?.displayName,
             onPickLocalSubtitle = if (!isTv) {
-                { pickLocalSubtitleLauncher.launch(arrayOf("*/*")) }
+                {
+                    try {
+                        pickLocalSubtitleLauncher.launch(arrayOf("*/*"))
+                    } catch (_: ActivityNotFoundException) {
+                        toastLabel = "No file manager or document picker is available on this device"
+                    }
+                }
             } else null,
             audioOffsetMs = audioOffsetMs,
             onUpdateAudioOffset = { next ->
@@ -3303,6 +3415,7 @@ fun PlayerScreen(
                 }
             },
             onSelectEmbeddedAudio = { opt ->
+                appliedAudioDisambiguation = true
                 if (isUsingMpv) {
                     opt.mpvTrackId?.let { mpvController?.selectAudioTrack(it) }
                 } else {
@@ -3313,22 +3426,28 @@ fun PlayerScreen(
                             .build()
                     }
                 }
-                val chosenLang = opt.language?.trim()?.takeIf { it.isNotBlank() }
-                if (activeSeriesTrackKey != null && chosenLang != null) {
-                    onSaveSeriesTrackMemory(activeSeriesTrackKey, chosenLang, null)
+                val chosenLang = opt.language?.trim()?.takeIf { it.isNotBlank() } ?: "und"
+                val chosenTitle = opt.trackTitle?.trim()?.takeIf { it.isNotBlank() }
+                    ?: opt.label.trim().takeIf { it.isNotBlank() }
+                if (activeSeriesTrackKey != null) {
+                    onSaveSeriesTrackMemory(activeSeriesTrackKey, chosenLang, chosenTitle, null, null)
                 }
                 drawerTab = null
             },
             onSelectServerAudio = { trackIndex ->
+                appliedAudioDisambiguation = true
                 selectedServerAudioIndex = trackIndex
                 if (!streamProfile.isHls) streamProfile = StreamProfile.HLS_1080
-                val chosenLang = jfItem?.audioStreams?.firstOrNull { it.index == trackIndex }?.language?.trim()?.takeIf { it.isNotBlank() }
-                if (activeSeriesTrackKey != null && chosenLang != null) {
-                    onSaveSeriesTrackMemory(activeSeriesTrackKey, chosenLang, null)
+                val audioTrack = jfItem?.audioStreams?.firstOrNull { it.index == trackIndex }
+                val chosenLang = audioTrack?.language?.trim()?.takeIf { it.isNotBlank() }
+                val chosenTitle = audioTrack?.displayTitle?.trim()?.takeIf { it.isNotBlank() }
+                if (activeSeriesTrackKey != null && (chosenLang != null || chosenTitle != null)) {
+                    onSaveSeriesTrackMemory(activeSeriesTrackKey, chosenLang, chosenTitle, null, null)
                 }
                 drawerTab = null
             },
             onDisableSubtitles = {
+                appliedSubDisambiguation = true
                 selectedExternalSubIndex = null
                 pickedLocalSub = null
                 if (isUsingMpv) {
@@ -3340,11 +3459,12 @@ fun PlayerScreen(
                         .build()
                 }
                 if (activeSeriesTrackKey != null) {
-                    onSaveSeriesTrackMemory(activeSeriesTrackKey, null, "off")
+                    onSaveSeriesTrackMemory(activeSeriesTrackKey, null, null, "off", null)
                 }
                 drawerTab = null
             },
             onSelectEmbeddedSubtitle = { opt ->
+                appliedSubDisambiguation = true
                 selectedExternalSubIndex = null
                 pickedLocalSub = null
                 if (isUsingMpv) {
@@ -3358,13 +3478,16 @@ fun PlayerScreen(
                             .build()
                     }
                 }
-                val chosenLang = opt.language?.trim()?.takeIf { it.isNotBlank() }
-                if (activeSeriesTrackKey != null && chosenLang != null) {
-                    onSaveSeriesTrackMemory(activeSeriesTrackKey, null, chosenLang)
+                val chosenLang = opt.language?.trim()?.takeIf { it.isNotBlank() } ?: "und"
+                val chosenTitle = opt.trackTitle?.trim()?.takeIf { it.isNotBlank() }
+                    ?: opt.label.trim().takeIf { it.isNotBlank() }
+                if (activeSeriesTrackKey != null) {
+                    onSaveSeriesTrackMemory(activeSeriesTrackKey, null, null, chosenLang, chosenTitle)
                 }
                 drawerTab = null
             },
             onSelectExternalSubtitle = { trackIndex ->
+                appliedSubDisambiguation = true
                 pickedLocalSub = null
                 if (isUsingMpv && !isOffline && !isSmb && jellyfinSession != null) {
                     val currentJf = jfItem ?: initialItem.jellyfinItem
@@ -3375,9 +3498,11 @@ fun PlayerScreen(
                     }
                 }
                 selectedExternalSubIndex = trackIndex
-                val chosenLang = (jfItem ?: initialItem.jellyfinItem)?.subtitleStreams?.firstOrNull { it.index == trackIndex }?.language?.trim()?.takeIf { it.isNotBlank() }
-                if (activeSeriesTrackKey != null && chosenLang != null) {
-                    onSaveSeriesTrackMemory(activeSeriesTrackKey, null, chosenLang)
+                val subTrack = (jfItem ?: initialItem.jellyfinItem)?.subtitleStreams?.firstOrNull { it.index == trackIndex }
+                val chosenLang = subTrack?.language?.trim()?.takeIf { it.isNotBlank() }
+                val chosenTitle = subTrack?.displayTitle?.trim()?.takeIf { it.isNotBlank() }
+                if (activeSeriesTrackKey != null && (chosenLang != null || chosenTitle != null)) {
+                    onSaveSeriesTrackMemory(activeSeriesTrackKey, null, null, chosenLang, chosenTitle)
                 }
                 drawerTab = null
             },

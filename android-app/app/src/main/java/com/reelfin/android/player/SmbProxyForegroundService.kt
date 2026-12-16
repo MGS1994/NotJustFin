@@ -132,6 +132,7 @@ class SmbProxyForegroundService : Service() {
             val url = SmbLoopbackProxyEngine.registerTarget(
                 share = share,
                 relativePath = relativePath,
+                isExternalSession = true,
                 onIdleShutdown = { stopProxy(appCtx) }
             )
             val svcIntent = Intent(appCtx, SmbProxyForegroundService::class.java).apply {
@@ -157,8 +158,18 @@ class SmbProxyForegroundService : Service() {
                 share = share,
                 relativePath = relativePath,
                 useCleanAsciiSegment = true,
+                isExternalSession = false,
                 onIdleShutdown = { SmbLoopbackProxyEngine.stopServer() }
             )
+        }
+
+        /**
+         * Unregisters and stops an in-app SMB loopback proxy stream when PlayerScreen exits or
+         * switches media, without interrupting an active external-player foreground session or
+         * a newer stream registered with a different token.
+         */
+        fun unregisterInAppStream(registeredUrl: String? = null) {
+            SmbLoopbackProxyEngine.unregisterInAppTarget(registeredUrl)
         }
 
         fun lastProxyError(): String? = SmbLoopbackProxyEngine.lastErrorSummary()
@@ -180,7 +191,8 @@ internal object SmbLoopbackProxyEngine {
         val share: SmbShareConfig,
         val relativePath: String,
         val fileName: String,
-        val mimeType: String
+        val mimeType: String,
+        val isExternalSession: Boolean
     )
 
     private const val IDLE_TIMEOUT_MS = 15L * 60L * 1000L
@@ -220,6 +232,7 @@ internal object SmbLoopbackProxyEngine {
         share: SmbShareConfig,
         relativePath: String,
         useCleanAsciiSegment: Boolean = false,
+        isExternalSession: Boolean = false,
         onIdleShutdown: () -> Unit
     ): String {
         val safePath = SmbClientManager.sanitizeRelativePath(relativePath)
@@ -238,7 +251,8 @@ internal object SmbLoopbackProxyEngine {
                     share = share,
                     relativePath = safePath,
                     fileName = fileName,
-                    mimeType = mime
+                    mimeType = mime,
+                    isExternalSession = isExternalSession
                 )
             )
             lastActivityMs.set(System.currentTimeMillis())
@@ -251,6 +265,24 @@ internal object SmbLoopbackProxyEngine {
             Uri.encode(fileName)
         }
         return "http://127.0.0.1:$port/$tokenHex/$pathSegment"
+    }
+
+    fun unregisterInAppTarget(registeredUrl: String? = null) {
+        synchronized(lock) {
+            val current = activeTargetRef.get() ?: return
+            if (current.isExternalSession) return
+            if (!registeredUrl.isNullOrBlank()) {
+                val parsedPath = runCatching { Uri.parse(registeredUrl).encodedPath }.getOrNull().orEmpty()
+                val tokenSegment = parsedPath.trimStart('/').substringBefore('/').takeIf { it.isNotBlank() }
+                if (tokenSegment != null) {
+                    val supplied = tokenSegment.toByteArray(Charsets.UTF_8)
+                    if (!MessageDigest.isEqual(supplied, current.tokenBytes)) {
+                        return
+                    }
+                }
+            }
+            stopServer()
+        }
     }
 
     fun stopServer() {

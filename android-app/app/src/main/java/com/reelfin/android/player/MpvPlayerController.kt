@@ -10,8 +10,13 @@ import android.view.SurfaceView
 import com.reelfin.android.data.PlaybackPreferences
 import dev.jdtech.mpv.MPVLib
 import java.io.File
+import java.security.KeyStore
+import java.security.cert.X509Certificate
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import kotlin.math.roundToLong
 
 data class MpvTrackOption(
@@ -20,7 +25,8 @@ data class MpvTrackOption(
     val label: String,
     val language: String?,
     val codec: String?,
-    val selected: Boolean
+    val selected: Boolean,
+    val rawTitle: String? = null
 )
 
 data class MpvTelemetrySnapshot(
@@ -68,6 +74,14 @@ class MpvPlayerController(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val logLock = Any()
     private val recentErrorLogs = ArrayDeque<String>(12)
+    private val hdmiCapabilities: HdmiAudioCapabilitySummary by lazy {
+        detectHdmiCapabilities()
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun detectHdmiCapabilities(): HdmiAudioCapabilitySummary =
+        runCatching { HdmiAudioCapabilitiesHelper.detectCapabilities(appContext) }
+            .getOrDefault(HdmiAudioCapabilitySummary(emptyList(), false))
 
     @Volatile
     private var state = MpvPlaybackState()
@@ -216,7 +230,10 @@ class MpvPlayerController(
         MPVLib.setOptionString("demuxer-max-bytes", "64MiB")
         MPVLib.setOptionString("demuxer-max-back-bytes", "24MiB")
         MPVLib.setOptionString("network-timeout", "30")
-        MPVLib.setOptionString("tls-verify", "no")
+        MPVLib.setOptionString("tls-verify", "yes")
+        ensureAndroidCaBundleFile(appContext)?.let { caFile ->
+            MPVLib.setOptionString("tls-ca-file", caFile.absolutePath)
+        }
         MPVLib.setOptionString("user-agent", "ReelFin-Android")
         MPVLib.setOptionString("keep-open", "always")
         MPVLib.setOptionString("save-position-on-quit", "no")
@@ -490,6 +507,8 @@ class MpvPlayerController(
         val gainDb = prefs.audioBoostDb.coerceIn(0, 12)
         val targetVolume = (100.0 + gainDb * 8.33).coerceIn(100.0, 200.0)
         runCatching { MPVLib.setPropertyDouble("volume", targetVolume) }
+        val spdifCodecs = buildAudioSpdifOption(prefs.audioPassthroughMode, hdmiCapabilities)
+        runCatching { MPVLib.setPropertyString("audio-spdif", spdifCodecs) }
         if (prefs.preferredAudioLanguage != "auto") {
             val iso2 = LanguageCatalog.toIso2(prefs.preferredAudioLanguage)
             val alangVal = listOfNotNull(prefs.preferredAudioLanguage, iso2).distinct().joinToString(",")
@@ -909,7 +928,8 @@ class MpvPlayerController(
                             label = displayLabel,
                             language = lang,
                             codec = prettyCodec,
-                            selected = selected
+                            selected = selected,
+                            rawTitle = title
                         )
                     )
                     if (selected) {
@@ -932,7 +952,8 @@ class MpvPlayerController(
                             label = displayLabel,
                             language = lang,
                             codec = codec,
-                            selected = selected
+                            selected = selected,
+                            rawTitle = title
                         )
                     )
                 }
@@ -1006,6 +1027,73 @@ class MpvPlayerController(
 
         @Volatile
         private var activeInstance: MpvPlayerController? = null
+
+        private val caBundleLock = Any()
+
+        /**
+         * Exports Android's system and user-trusted X.509 CA certificates into a PEM bundle inside
+         * app cache so libmpv's GnuTLS/FFmpeg backend verifies Jellyfin HTTPS certificates with
+         * `tls-verify=yes`, including user-installed private homelab CAs.
+         */
+        internal fun ensureAndroidCaBundleFile(context: Context): File? {
+            return synchronized(caBundleLock) {
+                runCatching {
+                    val target = File(context.cacheDir, "mpv_android_ca_bundle.pem")
+                    val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                        init(null as KeyStore?)
+                    }
+                    val encoder = Base64.getMimeEncoder(64, byteArrayOf('\n'.code.toByte()))
+                    val certs = tmf.trustManagers
+                        .filterIsInstance<X509TrustManager>()
+                        .flatMap { it.acceptedIssuers?.toList().orEmpty() }
+                        .distinctBy { cert: X509Certificate -> cert.encoded.contentHashCode() }
+                    if (certs.isEmpty()) return@runCatching target.takeIf { it.exists() && it.length() > 0L }
+
+                    val pem = buildString(certs.size * 1500) {
+                        for (cert in certs) {
+                            append("-----BEGIN CERTIFICATE-----\n")
+                            append(encoder.encodeToString(cert.encoded))
+                            append("\n-----END CERTIFICATE-----\n")
+                        }
+                    }
+                    val tempFile = File(context.cacheDir, "mpv_android_ca_bundle.pem.tmp")
+                    tempFile.writeText(pem, Charsets.US_ASCII)
+                    if (!tempFile.renameTo(target)) {
+                        target.writeText(pem, Charsets.US_ASCII)
+                        runCatching { tempFile.delete() }
+                    }
+                    target.takeIf { it.exists() && it.length() > 0L }
+                }.getOrNull()
+            }
+        }
+
+        /**
+         * Maps ReelFin's `audioPassthroughMode` preference and detected HDMI sink capabilities to
+         * mpv's `audio-spdif` codec list (`""` forces PCM decode).
+         */
+        internal fun buildAudioSpdifOption(
+            mode: String,
+            hdmiCaps: HdmiAudioCapabilitySummary
+        ): String {
+            return when (mode.lowercase(Locale.US)) {
+                "pcm" -> ""
+                "force" -> "ac3,eac3,dts,dts-hd,truehd"
+                else -> { // "auto"
+                    if (!hdmiCaps.supportsPassthrough) return ""
+                    val spdif = linkedSetOf<String>()
+                    hdmiCaps.supportedLabels.forEach { label ->
+                        when (label.uppercase(Locale.US)) {
+                            "AC3" -> spdif += "ac3"
+                            "E-AC3", "ATMOS" -> spdif += "eac3"
+                            "DTS" -> spdif += "dts"
+                            "DTS-HD" -> spdif += "dts-hd"
+                            "TRUEHD" -> spdif += "truehd"
+                        }
+                    }
+                    spdif.joinToString(",")
+                }
+            }
+        }
 
         /**
          * Formats HTTP headers safely for mpv's comma-delimited `http-header-fields` list.

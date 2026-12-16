@@ -1,5 +1,6 @@
 package com.reelfin.android.ui
 
+import android.content.ActivityNotFoundException
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -36,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -52,6 +55,7 @@ import com.reelfin.android.data.ServerSession
 import com.reelfin.android.data.UnifiedMediaItem
 import com.reelfin.android.smb.OfflineDownloadRecord
 import com.reelfin.android.tv.LocalIsTv
+import com.reelfin.android.ui.theme.CinemaAmber
 import com.reelfin.android.ui.theme.ObsidianBg
 import com.reelfin.android.viewmodel.ActivePlayback
 import com.reelfin.android.viewmodel.NavTab
@@ -111,6 +115,7 @@ fun ReelFinApp(
             }.onSuccess {
                 backupStatusMessage = "Backup exported successfully."
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 backupStatusMessage = "Export failed: ${err.message ?: "unknown error"}"
             }
         }
@@ -130,6 +135,7 @@ fun ReelFinApp(
             }.onSuccess { summary ->
                 backupStatusMessage = "Restored ${summary.sharesRestored} share(s), ${summary.mediaRecordsRestored} item(s), ${summary.seriesTrackPrefsRestored} show track pref(s)."
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 backupStatusMessage = "Import failed: ${err.message ?: "invalid backup file"}"
             }
         }
@@ -195,6 +201,18 @@ fun ReelFinApp(
     ) {
         val targetId = deepLinkPlayItemId ?: return@LaunchedEffect
         vm.resolveDeepLink(targetId, onConsumeDeepLink)
+    }
+
+    if (state.isInitializing) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ObsidianBg),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(color = CinemaAmber)
+        }
+        return
     }
 
     val activeMode = state.sourceMode
@@ -693,10 +711,18 @@ fun ReelFinApp(
             backupStatusMessage = backupStatusMessage,
             onExportBackup = { includePasswords ->
                 pendingExportIncludePasswords = includePasswords
-                exportBackupLauncher.launch("reelfin-backup.json")
+                try {
+                    exportBackupLauncher.launch("reelfin-backup.json")
+                } catch (_: ActivityNotFoundException) {
+                    backupStatusMessage = "No file manager or document picker is available on this device."
+                }
             },
             onImportBackup = {
-                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                try {
+                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                } catch (_: ActivityNotFoundException) {
+                    backupStatusMessage = "No file manager or document picker is available on this device."
+                }
             },
             onDismiss = {
                 backupStatusMessage = null

@@ -259,4 +259,123 @@ class ReelFinEnhancementHelpersTest {
         assertNull(LanguageCatalog.toIso2("off"))
         assertNull(LanguageCatalog.toIso2("und"))
     }
+
+    @Test
+    fun seriesTrackMemoryResolverDisambiguatesSameLanguageAndUndTracks() {
+        val animeSubTracks = listOf(
+            TrackMatchCandidate(index = 0, language = "eng", title = "Full Subtitles"),
+            TrackMatchCandidate(index = 1, language = "eng", title = "Signs & Songs"),
+            TrackMatchCandidate(index = 2, language = "jpn", title = "Japanese")
+        )
+        val pickedSigns = SeriesTrackMemoryResolver.findBestMatchingTrack(
+            candidates = animeSubTracks,
+            preferredLanguage = "eng",
+            titleHint = "Signs & Songs"
+        )
+        assertEquals(1, pickedSigns?.index)
+
+        val undTracks = listOf(
+            TrackMatchCandidate(index = 0, language = "und", title = "Director Commentary"),
+            TrackMatchCandidate(index = 1, language = "und", title = "Japanese 5.1")
+        )
+        val pickedUnd = SeriesTrackMemoryResolver.findBestMatchingTrack(
+            candidates = undTracks,
+            preferredLanguage = "und",
+            titleHint = "Japanese 5.1"
+        )
+        assertEquals(1, pickedUnd?.index)
+
+        // Falls back to language match if title hint isn't present on a later episode
+        val pickedLangFallback = SeriesTrackMemoryResolver.findBestMatchingTrack(
+            candidates = animeSubTracks,
+            preferredLanguage = "jpn",
+            titleHint = "Missing Title"
+        )
+        assertEquals(2, pickedLangFallback?.index)
+
+        // "off" must never auto-select a subtitle track
+        assertNull(
+            SeriesTrackMemoryResolver.findBestMatchingTrack(
+                candidates = animeSubTracks,
+                preferredLanguage = "off",
+                titleHint = "Signs & Songs"
+            )
+        )
+    }
+
+    @Test
+    fun smbBackupMergePlannerRemapsShareIdsWithoutOrphaningFoldersOrRecords() {
+        val existing = listOf(
+            SmbShareConfig(
+                id = "local-nas-uuid",
+                displayName = "Living Room NAS",
+                host = "nas.local",
+                shareName = "Media",
+                username = "guest",
+                password = "local-password"
+            )
+        )
+        val incomingShares = listOf(
+            SmbShareConfig(
+                id = "old-device-uuid",
+                displayName = "NAS Backup",
+                host = "NAS.LOCAL",
+                shareName = "media",
+                username = "guest",
+                password = ""
+            ),
+            SmbShareConfig(
+                id = "second-share-uuid",
+                displayName = "Backup Drive",
+                host = "192.168.1.50",
+                shareName = "Archive",
+                username = "admin",
+                password = "pw2"
+            )
+        )
+        val incomingFolders = listOf(
+            IndexedSmbFolder(id = "f1", shareId = "old-device-uuid", folderPath = "Anime", mediaKind = "SERIES"),
+            IndexedSmbFolder(id = "f2", shareId = "second-share-uuid", folderPath = "Movies", mediaKind = "MOVIE")
+        )
+        val incomingRecords = listOf(
+            SmbMediaRecord(
+                id = "smb:old-device-uuid:Anime\\Show\\E01.mkv",
+                shareId = "old-device-uuid",
+                relativePath = "Anime\\Show\\E01.mkv",
+                fileName = "E01.mkv",
+                title = "Episode 1",
+                mediaType = "Episode",
+                positionMs = 420_000L
+            ),
+            SmbMediaRecord(
+                id = "smb:second-share-uuid:Movies\\Test.mkv",
+                shareId = "second-share-uuid",
+                relativePath = "Movies\\Test.mkv",
+                fileName = "Test.mkv",
+                title = "Test",
+                mediaType = "Movie"
+            )
+        )
+
+        val merged = SmbBackupMergePlanner.merge(
+            existingShares = existing,
+            incomingShares = incomingShares,
+            incomingFolders = incomingFolders,
+            incomingRecords = incomingRecords
+        )
+
+        assertEquals(2, merged.mergedShares.size)
+        assertEquals("local-nas-uuid", merged.mergedShares[0].id)
+        assertEquals("local-password", merged.mergedShares[0].password)
+        assertEquals("second-share-uuid", merged.mergedShares[1].id)
+
+        assertEquals("local-nas-uuid", merged.remappedFolders[0].shareId)
+        assertEquals("second-share-uuid", merged.remappedFolders[1].shareId)
+
+        assertEquals("local-nas-uuid", merged.remappedMediaRecords[0].shareId)
+        assertEquals("smb:local-nas-uuid:Anime\\Show\\E01.mkv", merged.remappedMediaRecords[0].id)
+        assertEquals(420_000L, merged.remappedMediaRecords[0].positionMs)
+        assertEquals("second-share-uuid", merged.remappedMediaRecords[1].shareId)
+        assertEquals("smb:second-share-uuid:Movies\\Test.mkv", merged.remappedMediaRecords[1].id)
+    }
 }

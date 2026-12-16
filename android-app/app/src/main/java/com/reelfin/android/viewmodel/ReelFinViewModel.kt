@@ -23,6 +23,7 @@ import com.reelfin.android.data.SeriesTrackPreference
 import com.reelfin.android.data.ServerSession
 import com.reelfin.android.data.SessionManager
 import com.reelfin.android.data.SimilarMediaScorer
+import com.reelfin.android.data.SmbBackupMergePlanner
 import com.reelfin.android.data.SmbShareConfig
 import com.reelfin.android.data.UnifiedMediaItem
 import com.reelfin.android.data.UnifiedMediaMapper
@@ -70,6 +71,7 @@ data class ActivePlayback(
 )
 
 data class ReelFinUiState(
+    val isInitializing: Boolean = true,
     val sourceMode: AppSourceMode? = null,
     val savedSessions: List<ServerSession> = emptyList(),
     val session: ServerSession? = null,
@@ -103,24 +105,22 @@ data class ReelFinUiState(
     val installLaunchStatus: InstallLaunchStatus? = null
 )
 
+private data class InitialSessionSnapshot(
+    val sourceMode: AppSourceMode?,
+    val savedSessions: List<ServerSession>,
+    val session: ServerSession?,
+    val playbackPreferences: PlaybackPreferences,
+    val smbShares: List<SmbShareConfig>,
+    val indexedFolders: List<IndexedSmbFolder>
+)
+
 class ReelFinViewModel(application: Application) : AndroidViewModel(application) {
 
     val sessionManager = SessionManager(application)
     val smbDb: SmbCatalogDatabase = SmbCatalogDatabase.getInstance(application)
     val offlineDownloads: StateFlow<Map<String, OfflineDownloadRecord>> = OfflineDownloadManager.downloads
 
-    private val initialShares = sessionManager.loadSmbShares()
-    private val _uiState = MutableStateFlow(
-        ReelFinUiState(
-            sourceMode = sessionManager.loadSourceMode(),
-            savedSessions = sessionManager.loadSavedSessions(),
-            session = sessionManager.loadSession(),
-            playbackPreferences = sessionManager.loadPlaybackPreferences(),
-            smbShares = initialShares,
-            indexedFolders = smbDb.getIndexedFolders(),
-            smbSetupDismissed = initialShares.isNotEmpty()
-        )
-    )
+    private val _uiState = MutableStateFlow(ReelFinUiState())
     val uiState: StateFlow<ReelFinUiState> = _uiState.asStateFlow()
 
     private var refreshJob: Job? = null
@@ -129,15 +129,50 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
     private var hasAutoBackfilled = false
 
     init {
-        OfflineDownloadManager.initialize(application)
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                OfflineDownloadManager.initialize(application)
+                InitialSessionSnapshot(
+                    sourceMode = sessionManager.loadSourceMode(),
+                    savedSessions = sessionManager.loadSavedSessions(),
+                    session = sessionManager.loadSession(),
+                    playbackPreferences = sessionManager.loadPlaybackPreferences(),
+                    smbShares = sessionManager.loadSmbShares(),
+                    indexedFolders = smbDb.getIndexedFolders()
+                )
+            }
+            _uiState.update { state ->
+                state.copy(
+                    isInitializing = false,
+                    sourceMode = state.sourceMode ?: loaded.sourceMode,
+                    savedSessions = if (state.savedSessions.isEmpty()) loaded.savedSessions else state.savedSessions,
+                    session = state.session ?: loaded.session,
+                    playbackPreferences = loaded.playbackPreferences,
+                    smbShares = if (state.smbShares.isEmpty()) loaded.smbShares else state.smbShares,
+                    indexedFolders = if (state.indexedFolders.isEmpty()) loaded.indexedFolders else state.indexedFolders,
+                    smbSetupDismissed = state.smbSetupDismissed || loaded.smbShares.isNotEmpty()
+                )
+            }
+            val effectiveMode = _uiState.value.sourceMode
+            maybeRunAutoBackfill(effectiveMode)
+            refreshLibrary()
+        }
         viewModelScope.launch {
             val latest = AppUpdater.checkForUpdate()
             if (latest != null) {
                 _uiState.update { it.copy(availableUpdate = latest, showUpdateDialog = true) }
             }
         }
-        maybeRunAutoBackfill(_uiState.value.sourceMode)
-        refreshLibrary()
+    }
+
+    private suspend inline fun <T> runSuspendCatching(crossinline block: suspend () -> T): Result<T> {
+        return try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
     }
 
     private fun maybeRunAutoBackfill(mode: AppSourceMode?) {
@@ -497,10 +532,10 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
         val shares = _uiState.value.smbShares
         playbackJob?.cancel()
         playbackJob = viewModelScope.launch {
-            runCatching {
+            runSuspendCatching {
                 if (target.origin == MediaOrigin.OFFLINE || !target.localFilePath.isNullOrBlank()) {
                     _uiState.update { it.copy(activePlayback = ActivePlayback(target, explicitNext, startFromBeginning)) }
-                    return@runCatching
+                    return@runSuspendCatching
                 }
 
                 val localCopy = if (target.type != "Series") {
@@ -553,10 +588,10 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
                                 )
                             )
                         }
-                        return@runCatching
+                        return@runSuspendCatching
                     }
-                    val sess = activeSession ?: return@runCatching
-                    val jf = target.jellyfinItem ?: return@runCatching
+                    val sess = activeSession ?: return@runSuspendCatching
+                    val jf = target.jellyfinItem ?: return@runSuspendCatching
                     if (jf.type == "Series") {
                         val service = JellyfinClient.createService(sess.serverUrl)
                         val auth = JellyfinClient.authHeader(sess.deviceId, sess.accessToken)
@@ -739,7 +774,7 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
         val durMs = (item.runtimeSeconds * 1000L).coerceAtLeast(positionMs)
         val completed = durSec > 60L && posSec.toDouble() / durSec.toDouble() >= 0.90
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            runSuspendCatching {
                 when {
                     item.origin == MediaOrigin.OFFLINE || !item.localFilePath.isNullOrBlank() -> {
                         OfflineDownloadManager.updateOfflinePosition(getApplication(), item.id, positionMs, durMs)
@@ -855,7 +890,7 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
         val jfSeriesId = finishedItem.jellyfinItem?.seriesId
         val sess = state.session
         if (sess != null && !jfSeriesId.isNullOrBlank()) {
-            val fetched = runCatching {
+            val fetched = runSuspendCatching {
                 val service = JellyfinClient.createService(sess.serverUrl)
                 val auth = JellyfinClient.authHeader(sess.deviceId, sess.accessToken)
                 val full = service.getItemDetail(auth, sess.userId, jfSeriesId)
@@ -894,7 +929,7 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
         val sess = state.session
         val jfId = detailItem.jellyfinItem?.id
         if (sess != null && !jfId.isNullOrBlank()) {
-            return runCatching {
+            return runSuspendCatching {
                 val service = JellyfinClient.createService(sess.serverUrl)
                 val auth = JellyfinClient.authHeader(sess.deviceId, sess.accessToken)
                 val full = service.getItemDetail(auth, sess.userId, jfId)
@@ -963,7 +998,7 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
                 val sess = state.session
                 if (sess != null && targetId.startsWith("jf:")) {
                     val jfId = targetId.removePrefix("jf:")
-                    val fetched = runCatching {
+                    val fetched = runSuspendCatching {
                         val service = JellyfinClient.createService(sess.serverUrl)
                         val auth = JellyfinClient.authHeader(sess.deviceId, sess.accessToken)
                         val full = service.getItemDetail(auth, sess.userId, jfId)
@@ -1082,7 +1117,7 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun findNextJellyfinEpisode(session: ServerSession, episode: JellyfinItem): UnifiedMediaItem? {
         val seriesId = episode.seriesId ?: return null
-        return runCatching {
+        return runSuspendCatching {
             val service = JellyfinClient.createService(session.serverUrl)
             val eps = service.getSeriesEpisodes(
                 JellyfinClient.authHeader(session.deviceId, session.accessToken),
@@ -1124,7 +1159,7 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
             state.copy(resumeItems = state.resumeItems.filterNot { it.id == item.id })
         }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            runSuspendCatching {
                 when {
                     item.origin == MediaOrigin.SMB || item.id.startsWith("smb:") -> {
                         val durMs = (item.runtimeSeconds * 1000L).coerceAtLeast(60_000L)
@@ -1155,7 +1190,7 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
             state.copy(resumeItems = state.resumeItems.filterNot { it.id == item.id })
         }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            runSuspendCatching {
                 when {
                     item.origin == MediaOrigin.OFFLINE || !item.localFilePath.isNullOrBlank() -> {
                         OfflineDownloadManager.updateOfflinePosition(
@@ -1215,7 +1250,7 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
         val session = _uiState.value.session
         val results = LinkedHashMap<String, UnifiedMediaItem>()
         if (item.origin == MediaOrigin.JELLYFIN && session != null) {
-            runCatching {
+            runSuspendCatching {
                 val jfId = item.jellyfinItem?.id ?: item.id.removePrefix("jf:")
                 val service = JellyfinClient.createService(session.serverUrl)
                 val auth = JellyfinClient.authHeader(session.deviceId, session.accessToken)
@@ -1239,7 +1274,7 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
         val session = _uiState.value.session
         val results = LinkedHashMap<String, UnifiedMediaItem>()
         if (session != null) {
-            runCatching {
+            runSuspendCatching {
                 val service = JellyfinClient.createService(session.serverUrl)
                 val auth = JellyfinClient.authHeader(session.deviceId, session.accessToken)
                 val personId = person.id?.takeIf { it.isNotBlank() }
@@ -1273,12 +1308,16 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
     fun saveSeriesTrackMemory(
         seriesKey: String,
         audioLanguage: String? = null,
-        subtitleLanguage: String? = null
+        audioTitleHint: String? = null,
+        subtitleLanguage: String? = null,
+        subtitleTitleHint: String? = null
     ) {
         sessionManager.updateSeriesTrackPreference(
             seriesKey = seriesKey,
             audioLanguage = audioLanguage,
-            subtitleLanguage = subtitleLanguage
+            audioTitleHint = audioTitleHint,
+            subtitleLanguage = subtitleLanguage,
+            subtitleTitleHint = subtitleTitleHint
         )
     }
 
@@ -1296,7 +1335,7 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
     }
 
     suspend fun importBackupJson(rawJson: String): Result<ReelFinBackupImportSummary> = withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             val payload = ReelFinBackupCodec.decode(rawJson)
 
             // Restore playback preferences & merge per-series track memory
@@ -1307,33 +1346,23 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
                 sessionManager.saveSeriesTrackPreferences(mergedTracks)
             }
 
-            // Merge SMB shares while preserving existing local passwords when backup excluded them
+            // Merge SMB shares preserving local share IDs (when host+share match) and remapping folder/record IDs
             val existingShares = sessionManager.loadSmbShares()
-            val mergedShares = existingShares.toMutableList()
-            for (incoming in payload.smbShares) {
-                val existingIdx = mergedShares.indexOfFirst {
-                    it.id == incoming.id || (
-                        it.host.equals(incoming.host, ignoreCase = true) &&
-                            it.shareName.equals(incoming.shareName, ignoreCase = true)
-                        )
-                }
-                if (existingIdx >= 0) {
-                    val prev = mergedShares[existingIdx]
-                    val keepPassword = incoming.password.ifBlank { prev.password }
-                    mergedShares[existingIdx] = incoming.copy(password = keepPassword)
-                } else {
-                    mergedShares.add(incoming)
-                }
-            }
+            val mergeResult = SmbBackupMergePlanner.merge(
+                existingShares = existingShares,
+                incomingShares = payload.smbShares,
+                incomingFolders = payload.indexedFolders,
+                incomingRecords = payload.smbMediaRecords
+            )
             if (payload.smbShares.isNotEmpty()) {
-                sessionManager.saveSmbShares(mergedShares)
+                sessionManager.saveSmbShares(mergeResult.mergedShares)
             }
 
-            // Restore indexed SMB folders and SMB media records (including watch progress/favorites)
-            for (folder in payload.indexedFolders) {
+            // Restore remapped indexed SMB folders and SMB media records (including watch progress/favorites)
+            for (folder in mergeResult.remappedFolders) {
                 smbDb.upsertIndexedFolder(folder)
             }
-            for (record in payload.smbMediaRecords) {
+            for (record in mergeResult.remappedMediaRecords) {
                 smbDb.upsertMediaItem(record)
             }
 
@@ -1342,9 +1371,9 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { state ->
                     state.copy(
                         playbackPreferences = payload.playbackPreferences,
-                        smbShares = mergedShares,
+                        smbShares = mergeResult.mergedShares,
                         indexedFolders = updatedFolders,
-                        smbSetupDismissed = state.smbSetupDismissed || mergedShares.isNotEmpty()
+                        smbSetupDismissed = state.smbSetupDismissed || mergeResult.mergedShares.isNotEmpty()
                     )
                 }
                 refreshLibrary()
@@ -1352,8 +1381,8 @@ class ReelFinViewModel(application: Application) : AndroidViewModel(application)
 
             ReelFinBackupImportSummary(
                 sharesRestored = payload.smbShares.size,
-                foldersRestored = payload.indexedFolders.size,
-                mediaRecordsRestored = payload.smbMediaRecords.size,
+                foldersRestored = mergeResult.remappedFolders.size,
+                mediaRecordsRestored = mergeResult.remappedMediaRecords.size,
                 seriesTrackPrefsRestored = payload.seriesTrackPreferences.size
             )
         }

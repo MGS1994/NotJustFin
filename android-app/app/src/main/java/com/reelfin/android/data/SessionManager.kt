@@ -300,14 +300,26 @@ class SessionManager(context: Context) {
     fun updateSeriesTrackPreference(
         seriesKey: String,
         audioLanguage: String? = null,
-        subtitleLanguage: String? = null
+        audioTitleHint: String? = null,
+        subtitleLanguage: String? = null,
+        subtitleTitleHint: String? = null
     ) {
         if (seriesKey.isBlank()) return
         val current = loadSeriesTrackPreferences().toMutableMap()
         val prev = current[seriesKey] ?: SeriesTrackPreference()
+        val audioChanged = audioLanguage != null || audioTitleHint != null
+        val subChanged = subtitleLanguage != null || subtitleTitleHint != null
+        val nextAudioHint = if (audioChanged) audioTitleHint?.trim()?.takeIf { it.isNotBlank() } else prev.audioTitleHint
+        val nextSubHint = when {
+            subtitleLanguage == "off" -> null
+            subChanged -> subtitleTitleHint?.trim()?.takeIf { it.isNotBlank() }
+            else -> prev.subtitleTitleHint
+        }
         current[seriesKey] = prev.copy(
             audioLanguage = audioLanguage ?: prev.audioLanguage,
+            audioTitleHint = nextAudioHint,
             subtitleLanguage = subtitleLanguage ?: prev.subtitleLanguage,
+            subtitleTitleHint = nextSubHint,
             updatedMs = System.currentTimeMillis()
         )
         saveSeriesTrackPreferences(current)

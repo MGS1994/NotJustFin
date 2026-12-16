@@ -280,4 +280,26 @@ class UniversalPlaybackEngineTest {
         val arm64Only = listOf(splitReleaseAssets.first())
         assertNull(AppUpdater.selectBestApkAsset(arm64Only, listOf("armeabi-v7a")))
     }
+
+    @Test
+    fun mpvAudioSpdifOptionMapsPassthroughModesAndHdmiCapabilities() {
+        val fullAvr = HdmiAudioCapabilitySummary(
+            supportedLabels = listOf("AC3", "E-AC3", "Atmos", "DTS", "DTS-HD", "TrueHD"),
+            supportsPassthrough = true
+        )
+        val ddOnlyBar = HdmiAudioCapabilitySummary(
+            supportedLabels = listOf("AC3", "E-AC3"),
+            supportsPassthrough = true
+        )
+        val stereoTv = HdmiAudioCapabilitySummary(
+            supportedLabels = emptyList(),
+            supportsPassthrough = false
+        )
+
+        assertEquals("", MpvPlayerController.buildAudioSpdifOption("pcm", fullAvr))
+        assertEquals("ac3,eac3,dts,dts-hd,truehd", MpvPlayerController.buildAudioSpdifOption("force", stereoTv))
+        assertEquals("", MpvPlayerController.buildAudioSpdifOption("auto", stereoTv))
+        assertEquals("ac3,eac3", MpvPlayerController.buildAudioSpdifOption("auto", ddOnlyBar))
+        assertEquals("ac3,eac3,dts,dts-hd,truehd", MpvPlayerController.buildAudioSpdifOption("auto", fullAvr))
+    }
 }

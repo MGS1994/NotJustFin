@@ -18,11 +18,92 @@ import java.io.FileOutputStream
  */
 data class SeriesTrackPreference(
     val audioLanguage: String? = null,
+    val audioTitleHint: String? = null,
     val subtitleLanguage: String? = null,
+    val subtitleTitleHint: String? = null,
     val updatedMs: Long = System.currentTimeMillis()
 )
 
+data class TrackMatchCandidate(
+    val index: Int,
+    val language: String? = null,
+    val title: String? = null
+)
+
 object SeriesTrackMemoryResolver {
+
+    private fun canonicalLanguage(raw: String?): String? {
+        val norm = raw?.trim()?.lowercase()?.substringBefore('-')?.substringBefore('_')
+        if (norm.isNullOrBlank() || norm == "auto" || norm == "off" || norm == "und") return null
+        return when (norm) {
+            "eng", "en" -> "en"
+            "jpn", "ja" -> "ja"
+            "hin", "hi" -> "hi"
+            "spa", "es" -> "es"
+            "fra", "fre", "fr" -> "fr"
+            "deu", "ger", "de" -> "de"
+            "kor", "ko" -> "ko"
+            "ita", "it" -> "it"
+            "por", "pt" -> "pt"
+            "rus", "ru" -> "ru"
+            "zho", "chi", "zh" -> "zh"
+            "ara", "ar" -> "ar"
+            else -> norm
+        }
+    }
+
+    fun languagesMatch(a: String?, b: String?): Boolean {
+        val ca = canonicalLanguage(a) ?: return false
+        val cb = canonicalLanguage(b) ?: return false
+        return ca == cb
+    }
+
+    private fun normalizeTitle(raw: String?): String? =
+        raw?.trim()?.lowercase()?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotBlank() }
+
+    /**
+     * Disambiguates between multiple tracks sharing the same language (e.g. "Signs & Songs" vs "Full Subtitles")
+     * or unlabeled (`und`) tracks by matching saved title hints before falling back to language alone.
+     */
+    fun findBestMatchingTrack(
+        candidates: List<TrackMatchCandidate>,
+        preferredLanguage: String?,
+        titleHint: String?
+    ): TrackMatchCandidate? {
+        if (candidates.isEmpty()) return null
+        val prefLang = preferredLanguage?.trim()?.lowercase()
+        if (prefLang == "off") return null
+
+        val normHint = normalizeTitle(titleHint)
+        val hasUsableLang = canonicalLanguage(prefLang) != null
+
+        // 1. Exact/fuzzy title match within matching language
+        if (hasUsableLang && normHint != null) {
+            candidates.firstOrNull {
+                languagesMatch(it.language, prefLang) && normalizeTitle(it.title) == normHint
+            }?.let { return it }
+
+            candidates.firstOrNull {
+                val candTitle = normalizeTitle(it.title) ?: return@firstOrNull false
+                languagesMatch(it.language, prefLang) && (candTitle.contains(normHint) || normHint.contains(candTitle))
+            }?.let { return it }
+        }
+
+        // 2. Title hint fallback across `und` or mixed-tag tracks
+        if (normHint != null) {
+            candidates.firstOrNull { normalizeTitle(it.title) == normHint }?.let { return it }
+            candidates.firstOrNull {
+                val candTitle = normalizeTitle(it.title) ?: return@firstOrNull false
+                candTitle.contains(normHint) || normHint.contains(candTitle)
+            }?.let { return it }
+        }
+
+        // 3. Language-only fallback
+        if (hasUsableLang) {
+            return candidates.firstOrNull { languagesMatch(it.language, prefLang) }
+        }
+        return null
+    }
 
     fun seriesKeyFor(item: UnifiedMediaItem, hydratedJfItem: JellyfinItem? = null): String? {
         val isEpisode = item.type.equals("Episode", ignoreCase = true) ||
@@ -296,6 +377,78 @@ object ReelFinBackupCodec {
     }
 }
 
+data class SmbBackupMergeResult(
+    val mergedShares: List<SmbShareConfig>,
+    val remappedFolders: List<IndexedSmbFolder>,
+    val remappedMediaRecords: List<SmbMediaRecord>,
+    val shareIdRemap: Map<String, String>
+)
+
+/**
+ * Pure-JVM planner that preserves existing local share IDs when restoring a backup onto another
+ * device whose share for the same (host + shareName) already has a different UUID, remapping
+ * incoming indexed folders and media records so nothing is orphaned.
+ */
+object SmbBackupMergePlanner {
+
+    private fun sanitizeRelativePathForId(rawPath: String): String =
+        rawPath.trim()
+            .replace('/', '\\')
+            .trim('\\')
+            .replace(Regex("""\\+"""), "\\")
+
+    fun merge(
+        existingShares: List<SmbShareConfig>,
+        incomingShares: List<SmbShareConfig>,
+        incomingFolders: List<IndexedSmbFolder>,
+        incomingRecords: List<SmbMediaRecord>
+    ): SmbBackupMergeResult {
+        val mergedShares = existingShares.toMutableList()
+        val shareIdRemap = mutableMapOf<String, String>()
+
+        for (incoming in incomingShares) {
+            val existingIdx = mergedShares.indexOfFirst {
+                it.id == incoming.id || (
+                    it.host.equals(incoming.host, ignoreCase = true) &&
+                        it.shareName.equals(incoming.shareName, ignoreCase = true)
+                    )
+            }
+            if (existingIdx >= 0) {
+                val prev = mergedShares[existingIdx]
+                val targetId = prev.id
+                val keepPassword = incoming.password.ifBlank { prev.password }
+                mergedShares[existingIdx] = incoming.copy(id = targetId, password = keepPassword)
+                shareIdRemap[incoming.id] = targetId
+            } else {
+                mergedShares.add(incoming)
+                shareIdRemap[incoming.id] = incoming.id
+            }
+        }
+
+        val remappedFolders = incomingFolders.map { folder ->
+            val mappedShareId = shareIdRemap[folder.shareId] ?: folder.shareId
+            if (mappedShareId == folder.shareId) folder else folder.copy(shareId = mappedShareId)
+        }
+
+        val remappedRecords = incomingRecords.map { record ->
+            val mappedShareId = shareIdRemap[record.shareId] ?: record.shareId
+            if (mappedShareId == record.shareId) {
+                record
+            } else {
+                val rebuiltId = "smb:$mappedShareId:${sanitizeRelativePathForId(record.relativePath)}"
+                record.copy(id = rebuiltId, shareId = mappedShareId)
+            }
+        }
+
+        return SmbBackupMergeResult(
+            mergedShares = mergedShares,
+            remappedFolders = remappedFolders,
+            remappedMediaRecords = remappedRecords,
+            shareIdRemap = shareIdRemap
+        )
+    }
+}
+
 /**
  * Lightweight Android connectivity inspector for Wi-Fi-only downloads and graceful Offline Mode.
  */
@@ -314,15 +467,21 @@ object NetworkConnectivityHelper {
         }.getOrDefault(true)
     }
 
+    /**
+     * Strict unmetered Wi-Fi / Ethernet check for Wi-Fi-only downloads.
+     * Rejects metered Wi-Fi hotspots (`NET_CAPABILITY_NOT_METERED`) and fails closed (`false`)
+     * if ConnectivityManager or active network capabilities cannot be verified.
+     */
     fun isWifiOrEthernetConnected(context: Context): Boolean {
         return runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                ?: return true
+                ?: return false
             val network = cm.activeNetwork ?: return false
             val caps = cm.getNetworkCapabilities(network) ?: return false
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            val isWifiOrEth = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-        }.getOrDefault(true)
+            isWifiOrEth && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        }.getOrDefault(false)
     }
 }
 

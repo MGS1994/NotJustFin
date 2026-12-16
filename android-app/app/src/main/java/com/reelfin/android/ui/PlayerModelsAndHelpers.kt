@@ -64,7 +64,8 @@ internal data class EmbeddedTrackOption(
     val label: String,
     val selected: Boolean,
     val mpvTrackId: Int? = null,
-    val language: String? = null
+    val language: String? = null,
+    val trackTitle: String? = null
 )
 
 internal data class LiveMediaTelemetry(
