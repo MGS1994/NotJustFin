@@ -2,6 +2,11 @@
 
 All notable updates to **ReelFin** are documented automatically on every GitHub release.
 
+## v0.32.0 (2026-12-16)
+
+- fix(data): sanitize SMB relative paths robustly (`5de7238`)
+- feat(player): add series track memory and improved track hints (`775aa7a`)
+
 ## v0.31.0 (2026-12-15)
 
 - fix(backup): validate JSON structure and app schema during decode (`6bc70d9`)
