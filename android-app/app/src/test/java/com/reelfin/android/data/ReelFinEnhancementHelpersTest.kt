@@ -341,7 +341,7 @@ class ReelFinEnhancementHelpersTest {
             SmbMediaRecord(
                 id = "smb:old-device-uuid:Anime\\Show\\E01.mkv",
                 shareId = "old-device-uuid",
-                relativePath = "Anime\\Show\\E01.mkv",
+                relativePath = "Anime//Show\\\\E01.mkv",
                 fileName = "E01.mkv",
                 title = "Episode 1",
                 mediaType = "Episode",

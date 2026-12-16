@@ -393,9 +393,10 @@ object SmbBackupMergePlanner {
 
     private fun sanitizeRelativePathForId(rawPath: String): String =
         rawPath.trim()
-            .replace('/', '\\')
-            .trim('\\')
-            .replace(Regex("""\\+"""), "\\")
+            .replace('\\', '/')
+            .split('/')
+            .filter { it.isNotBlank() && it != "." && it != ".." }
+            .joinToString("\\")
 
     fun merge(
         existingShares: List<SmbShareConfig>,
