@@ -1,5 +1,5 @@
 <!-- AUTO_VERSION_START -->
-# NotJustFin (v0.32.0)
+# NotJustFin (v0.33.0)
 <!-- AUTO_VERSION_END -->
 
 [![Latest Release](https://img.shields.io/github/v/release/MGS1994/NotJustFin?style=flat-square&color=f59e0b&label=Release)](https://github.com/MGS1994/NotJustFin/releases/latest)
@@ -8,7 +8,7 @@
 ![Android TV & Google TV](https://img.shields.io/badge/Android%20TV%20%26%20Google%20TV-Leanback%20%7C%20Play%20Next-f59e0b?style=flat-square&logo=android&logoColor=white)
 
 <!-- AUTO_DESCRIPTION_START -->
-A modern, fluid **Jellyfin** & **Nova-style SMB** cinema streaming client (**v0.32.0**) built natively for **Android, Android TV & Google TV** (Kotlin, Jetpack Compose, Media3 ExoPlayer + Jellyfin FFmpeg all-codec decoder + SMB2/SMB3).
+A modern, fluid **Jellyfin** & **Nova-style SMB** cinema streaming client (**v0.33.0**) built natively for **Android, Android TV & Google TV** (Kotlin, Jetpack Compose, Media3 ExoPlayer + Jellyfin FFmpeg all-codec decoder + SMB2/SMB3).
 <!-- AUTO_DESCRIPTION_END -->
 
 ---
@@ -16,7 +16,7 @@ A modern, fluid **Jellyfin** & **Nova-style SMB** cinema streaming client (**v0.
 ## Download
 
 <!-- AUTO_DOWNLOAD_START -->
-- **Latest Universal APK (v0.32.0)**: [Download NotJustFin-v0.32.0.apk](https://github.com/MGS1994/NotJustFin/releases/download/v0.32.0/NotJustFin-v0.32.0.apk) _(Android Phones, Tablets, Android TV & Google TV)_
+- **Latest Universal APK (v0.33.0)**: [Download NotJustFin-v0.33.0.apk](https://github.com/MGS1994/NotJustFin/releases/download/v0.33.0/NotJustFin-v0.33.0.apk) _(Android Phones, Tablets, Android TV & Google TV)_
 - **All Releases & History**: [View GitHub Releases](https://github.com/MGS1994/NotJustFin/releases)
 <!-- AUTO_DOWNLOAD_END -->
 
@@ -27,11 +27,10 @@ A modern, fluid **Jellyfin** & **Nova-style SMB** cinema streaming client (**v0.
 ## Latest Release Notes
 
 <!-- AUTO_RELEASE_NOTES_START -->
-### v0.32.0 (2026-12-16)
-- fix(data): sanitize SMB relative paths robustly (`5de7238`)
-- feat(player): add series track memory and improved track hints (`775aa7a`)
+### v0.33.0 (2026-12-17)
+- refactor(branding): rename application from ReelFin to NotJustFin (`7bebeb9`)
 
-_Latest update: fix(data): sanitize SMB relative paths robustly. See [CHANGELOG.md](CHANGELOG.md) for full release history._
+_Latest update: refactor(branding): rename application from ReelFin to NotJustFin. See [CHANGELOG.md](CHANGELOG.md) for full release history._
 <!-- AUTO_RELEASE_NOTES_END -->
 
 ---

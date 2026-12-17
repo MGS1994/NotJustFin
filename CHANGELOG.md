@@ -2,6 +2,10 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.33.0 (2026-12-17)
+
+- refactor(branding): rename application from ReelFin to NotJustFin (`7bebeb9`)
+
 ## v0.32.0 (2026-12-16)
 
 - fix(data): sanitize SMB relative paths robustly (`5de7238`)
