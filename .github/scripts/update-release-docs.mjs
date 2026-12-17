@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * ReelFin Automated Release, Changelog & README Synchronizer
+ * NotJustFin Automated Release, Changelog & README Synchronizer
  *
  * Computes the next semantic version from package.json + git tags,
  * generates structured release notes from commits since the last tag,
@@ -14,7 +14,7 @@ import path from 'node:path';
 
 const isDryRun = process.argv.includes('--dry-run');
 const rootDir = process.cwd();
-const repoSlug = process.env.GITHUB_REPOSITORY || 'MGS1994/Reelfin';
+const repoSlug = process.env.GITHUB_REPOSITORY || 'MGS1994/NotJustFin';
 const bumpType = (process.env.BUMP_TYPE || 'auto').trim().toLowerCase();
 
 function runGit(args) {
@@ -125,7 +125,7 @@ const nextParts = resolveNextVersion(baseVersion, latestTag, bumpType);
 const nextVersion = formatSemver(nextParts);
 const tagName = `v${nextVersion}`;
 const versionCode = nextParts[0] * 10000 + nextParts[1] * 100 + nextParts[2];
-const apkName = `ReelFin-${tagName}.apk`;
+const apkName = `NotJustFin-${tagName}.apk`;
 const releaseDate = new Date().toISOString().slice(0, 10);
 
 // 2. Gather commits & build release notes
@@ -133,17 +133,17 @@ const commits = collectCommits(latestTag);
 const bulletLines =
   commits.length > 0
     ? commits.map((c) => `- ${c.subject} (\`${c.hash}\`)`)
-    : [`- Automated ReelFin ${tagName} build with modern fluid UI and all-codec FFmpeg playback.`];
+    : [`- Automated NotJustFin ${tagName} build with modern fluid UI and all-codec FFmpeg playback.`];
 
 const latestHighlight =
   commits.length > 0
     ? commits[0].subject.replace(/\s+/g, ' ').slice(0, 120)
     : 'Modern fluid cinema UI & Media3 all-codec FFmpeg playback';
 
-const repoDescription = `ReelFin ${tagName} — Modern Jellyfin & Nova-style SMB2/SMB3 cinema client for Android, Android TV & Google TV`;
+const repoDescription = `NotJustFin ${tagName} — Modern Jellyfin & Nova-style SMB2/SMB3 cinema client for Android, Android TV & Google TV`;
 
 const releaseNotesLines = [
-  `## ReelFin ${tagName}`,
+  `## NotJustFin ${tagName}`,
   '',
   `A modern, fluid **Jellyfin** & **Nova-style SMB2/SMB3** cinema streaming client for **Android, Android TV & Google TV** featuring hardware + FFmpeg all-codec playback (AC3, E-AC3, Atmos, DTS, TrueHD, FLAC, Opus, HEVC, Dolby Vision, VP9, AV1), 10-foot TV UI with D-pad navigation & Google TV Play Next sync, automatic zero-key poster/metadata scraping + local NFO fallback, auto-loaded SMB subtitles, and persistent encrypted credentials.`,
   '',
@@ -152,7 +152,7 @@ const releaseNotesLines = [
   '',
   `### Universal Android & Android TV / Google TV APK`,
   `- Download **\`${apkName}\`** from the **Assets** section below (works on Android phones, tablets, Android TV, and Google TV).`,
-  `- Install directly or update right inside ReelFin via **Check for Updates** (your saved Jellyfin login, SMB shares, and watch progress stay intact).`,
+  `- Install directly or update right inside NotJustFin via **Check for Updates** (your saved Jellyfin login, SMB shares, and watch progress stay intact).`,
 ];
 
 if (latestTag) {
@@ -171,7 +171,7 @@ let updatedReadme = fs.readFileSync(readmePath, 'utf8');
 updatedReadme = replaceMarkerBlock(
   updatedReadme,
   'AUTO_VERSION',
-  `# ReelFin (${tagName})`
+  `# NotJustFin (${tagName})`
 );
 
 updatedReadme = replaceMarkerBlock(
@@ -203,7 +203,7 @@ updatedReadme = replaceMarkerBlock(
 const changelogPath = path.join(rootDir, 'CHANGELOG.md');
 const existingChangelog = fs.existsSync(changelogPath)
   ? fs.readFileSync(changelogPath, 'utf8')
-  : '# Changelog\n\nAll notable updates to **ReelFin** are documented automatically on every release.\n';
+  : '# Changelog\n\nAll notable updates to **NotJustFin** are documented automatically on every release.\n';
 
 const newChangelogEntry = [
   `## ${tagName} (${releaseDate})`,

@@ -1,9 +1,9 @@
 <!-- AUTO_VERSION_START -->
-# ReelFin (v0.32.0)
+# NotJustFin (v0.32.0)
 <!-- AUTO_VERSION_END -->
 
-[![Latest Release](https://img.shields.io/github/v/release/MGS1994/Reelfin?style=flat-square&color=f59e0b&label=Release)](https://github.com/MGS1994/Reelfin/releases/latest)
-[![Android APK Build](https://img.shields.io/github/actions/workflow/status/MGS1994/Reelfin/build-android-apk.yml?branch=main&style=flat-square&label=Android%20APK)](https://github.com/MGS1994/Reelfin/actions/workflows/build-android-apk.yml)
+[![Latest Release](https://img.shields.io/github/v/release/MGS1994/NotJustFin?style=flat-square&color=f59e0b&label=Release)](https://github.com/MGS1994/NotJustFin/releases/latest)
+[![Android APK Build](https://img.shields.io/github/actions/workflow/status/MGS1994/NotJustFin/build-android-apk.yml?branch=main&style=flat-square&label=Android%20APK)](https://github.com/MGS1994/NotJustFin/actions/workflows/build-android-apk.yml)
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20%7C%20Kotlin%20%7C%20Media3-3ddc84?style=flat-square&logo=android&logoColor=white)
 ![Android TV & Google TV](https://img.shields.io/badge/Android%20TV%20%26%20Google%20TV-Leanback%20%7C%20Play%20Next-f59e0b?style=flat-square&logo=android&logoColor=white)
 
@@ -16,11 +16,11 @@ A modern, fluid **Jellyfin** & **Nova-style SMB** cinema streaming client (**v0.
 ## Download
 
 <!-- AUTO_DOWNLOAD_START -->
-- **Latest Universal APK (v0.32.0)**: [Download ReelFin-v0.32.0.apk](https://github.com/MGS1994/Reelfin/releases/download/v0.32.0/ReelFin-v0.32.0.apk) _(Android Phones, Tablets, Android TV & Google TV)_
-- **All Releases & History**: [View GitHub Releases](https://github.com/MGS1994/Reelfin/releases)
+- **Latest Universal APK (v0.32.0)**: [Download NotJustFin-v0.32.0.apk](https://github.com/MGS1994/NotJustFin/releases/download/v0.32.0/NotJustFin-v0.32.0.apk) _(Android Phones, Tablets, Android TV & Google TV)_
+- **All Releases & History**: [View GitHub Releases](https://github.com/MGS1994/NotJustFin/releases)
 <!-- AUTO_DOWNLOAD_END -->
 
-> **Sideloading & Play Protect Note**: Because ReelFin is distributed directly via GitHub Releases rather than the Play Store, Android may prompt you to allow **"Install unknown apps"** for your browser/file manager or display a Google Play Protect notice for unrecognized developers. Choose **More details → Install anyway** to install, and use ReelFin's built-in **Check for Updates** afterwards for seamless signed in-place upgrades.
+> **Sideloading & Play Protect Note**: Because NotJustFin is distributed directly via GitHub Releases rather than the Play Store, Android may prompt you to allow **"Install unknown apps"** for your browser/file manager or display a Google Play Protect notice for unrecognized developers. Choose **More details → Install anyway** to install, and use NotJustFin's built-in **Check for Updates** afterwards for seamless signed in-place upgrades.
 
 ---
 
@@ -38,16 +38,16 @@ _Latest update: fix(data): sanitize SMB relative paths robustly. See [CHANGELOG.
 
 ## Privacy & Security
 
-- **Zero Telemetry or Tracking**: ReelFin includes no analytics SDKs, crash-reporting beacons, ads, or third-party tracking servers.
+- **Zero Telemetry or Tracking**: NotJustFin includes no analytics SDKs, crash-reporting beacons, ads, or third-party tracking servers.
 - **Direct Connections Only**: All media streaming, browsing, and sync traffic goes **directly** between your Android device and your Jellyfin server or local LAN SMB shares—never through a cloud proxy or relay.
 - **Encrypted Credential Storage (AES-256-GCM)**: Jellyfin access tokens, multi-profile sessions, and SMB share passwords are stored locally on-device using AndroidX `EncryptedSharedPreferences` backed by AES-256-GCM hardware/keystore encryption.
-- **Local On-Device SMB Catalog**: Scraped SMB metadata, cached folder artwork, and local resume/watched/favorites state live exclusively in an on-device SQLite database. When scraping SMB folders without local `.nfo` or poster files, ReelFin queries free public read-only catalog endpoints (**Cinemeta**, **TVMaze**, **IMDb Suggest**, and **Wikipedia**) using only the parsed movie or series title—no API keys or accounts required.
+- **Local On-Device SMB Catalog**: Scraped SMB metadata, cached folder artwork, and local resume/watched/favorites state live exclusively in an on-device SQLite database. When scraping SMB folders without local `.nfo` or poster files, NotJustFin queries free public read-only catalog endpoints (**Cinemeta**, **TVMaze**, **IMDb Suggest**, and **Wikipedia**) using only the parsed movie or series title—no API keys or accounts required.
 
 ---
 
 ## Requirements & Source Modes
 
-ReelFin runs on **Android 8.0 (API 26) or newer** across phones, tablets, Android TV, and Google TV.
+NotJustFin runs on **Android 8.0 (API 26) or newer** across phones, tablets, Android TV, and Google TV.
 
 | Capability | Jellyfin Server | SMB2/SMB3 Shares | Offline Downloads |
 | :--- | :--- | :--- | :--- |
@@ -63,7 +63,7 @@ ReelFin runs on **Android 8.0 (API 26) or newer** across phones, tablets, Androi
 ## Quick-Start Guide (Jellyfin & SMB)
 
 ### 1. Choose Your Source Mode
-On first launch, choose how you want to stream in ReelFin:
+On first launch, choose how you want to stream in NotJustFin:
 - **Jellyfin Server** — Stream from your self-hosted Jellyfin server with watch sync.
 - **SMB Network Shares** — Stream directly from Windows PCs, NAS boxes, or Samba shares with Nova-style zero-key poster scraping and raw folder browsing.
 - **Both (Jellyfin + SMB)** — Combine both libraries into one unified cinema home screen with quick `All / Jellyfin / SMB` filtering.
@@ -79,7 +79,7 @@ You can switch modes or add/remove sources anytime from the top-right **Account 
 2. Tap **Scan LAN** to auto-discover Windows PCs and NAS devices on your Wi-Fi, or tap **+** to enter a host/IP, share name (e.g. `Movies` or `Media`), and login (or enable **Guest / Anonymous**).
 3. Tap a connected share to browse folders and play any video directly—adjacent `.srt`, `.ass`, `.ssa`, and `.vtt` subtitles (including `Subs/` subfolders) load automatically.
 4. To populate the **Movies** and **Series** shelves with HD posters, backdrops, cast, ratings, and episode thumbnails, open a folder and tap **Index & Scrape This Folder** (`Auto-Detect`, `Movies Only`, or `TV Shows Only`).
-5. **No API keys needed** — ReelFin automatically fetches posters, backdrops, overviews, cast, and episode details using free public catalogs (**Cinemeta**, **TVMaze**, **IMDb Suggest**, and **Wikipedia**), with automatic local `.nfo` and folder artwork (`poster.jpg`, `folder.jpg`, `fanart.jpg`) fallback. Already-indexed items missing posters refresh automatically on app launch.
+5. **No API keys needed** — NotJustFin automatically fetches posters, backdrops, overviews, cast, and episode details using free public catalogs (**Cinemeta**, **TVMaze**, **IMDb Suggest**, and **Wikipedia**), with automatic local `.nfo` and folder artwork (`poster.jpg`, `folder.jpg`, `fanart.jpg`) fallback. Already-indexed items missing posters refresh automatically on app launch.
 6. If any movie or TV show matches the wrong title, open its detail screen and tap **Fix Match** to search and select the exact match with poster previews.
 
 ---
@@ -113,10 +113,10 @@ You can switch modes or add/remove sources anytime from the top-right **Account 
 
 Every push to `main` automatically runs `.github/workflows/build-android-apk.yml`:
 1. Computes the next semantic minor version (`v0.3.0` → `v0.4.0` → `v0.5.0`...) and monotonically increasing Android `versionCode` (`300` → `400` → `500`...).
-2. Runs the pure-JVM Android unit test suite before building the versioned R8-minified Android APK (`ReelFin-vX.Y.0.apk`) with the live release version stamped into the app.
+2. Compiles Kotlin (`compileDebugKotlin`) and runs the pure-JVM Android unit test suite (`testDebugUnitTest`) before building the versioned R8-minified Android APK (`NotJustFin-vX.Y.0.apk`) with the live release version stamped into the app.
 3. Generates commit-based release notes, updates `README.md` and `CHANGELOG.md` (committed with `[skip ci]` to prevent loops), and publishes a live **GitHub Release** with the APK attached.
-4. To trigger a custom `patch` or `major` (e.g. `v1.0.0`) release, open **Actions → Build & Release ReelFin Android APK → Run workflow** and select the desired bump level.
-5. *(Recommended for Permanent In-App Updates)* By default, CI auto-generates and caches a consistent signing keystore. For a **permanent, never-expiring** signing key across months of inactivity, generate one locally (`keytool -genkeypair -v -keystore reelfin.jks -storetype PKCS12 -alias reelfin -keyalg RSA -keysize 2048 -validity 10000`), base64-encode it (`base64 -w 0 reelfin.jks`), and add `REELFIN_KEYSTORE_BASE64`, `REELFIN_KEYSTORE_PASSWORD`, `REELFIN_KEY_ALIAS`, and `REELFIN_KEY_PASSWORD` under **Settings → Secrets and variables → Actions**.
+4. To trigger a custom `patch` or `major` (e.g. `v1.0.0`) release, open **Actions → Build & Release NotJustFin Android APK → Run workflow** and select the desired bump level.
+5. *(Recommended for Permanent In-App Updates)* By default, CI auto-generates and caches a consistent signing keystore. For a **permanent, never-expiring** signing key across months of inactivity, generate one locally (`keytool -genkeypair -v -keystore notjustfin.jks -storetype PKCS12 -alias notjustfin -keyalg RSA -keysize 2048 -validity 10000`), base64-encode it (`base64 -w 0 notjustfin.jks`), and add `NOTJUSTFIN_KEYSTORE_BASE64`, `NOTJUSTFIN_KEYSTORE_PASSWORD`, `NOTJUSTFIN_KEY_ALIAS`, and `NOTJUSTFIN_KEY_PASSWORD` under **Settings → Secrets and variables → Actions** (existing `REELFIN_KEYSTORE_*` secrets also continue to work as fallback).
 6. *(Optional)* To also auto-update the GitHub repository's top-right **About** description on every release, add a Fine-Grained Personal Access Token with *Repository Administration: Read & Write* as a repository secret named `REPO_ADMIN_TOKEN`.
 
 ---

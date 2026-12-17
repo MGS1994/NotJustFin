@@ -1,0 +1,387 @@
+package com.notjustfin.android.data
+
+import com.notjustfin.android.player.LanguageCatalog
+import com.notjustfin.android.smb.IndexedSmbFolder
+import com.notjustfin.android.smb.SmbMediaRecord
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NotJustFinEnhancementHelpersTest {
+
+    @Test
+    fun seriesTrackMemoryResolvesSeriesKeysAndOverridesGlobalDefaults() {
+        val jfEpisode = UnifiedMediaItem(
+            id = "jf:ep-1",
+            origin = MediaOrigin.JELLYFIN,
+            name = "Pilot",
+            type = "Episode",
+            seriesId = "show-42",
+            seriesName = "Attack on Titan"
+        )
+        val smbEpisode = UnifiedMediaItem(
+            id = "smb:ep-1",
+            origin = MediaOrigin.SMB,
+            name = "Episode 1",
+            type = "Episode",
+            smbSeriesKey = "nas-anime-aot",
+            seriesName = "Attack on Titan"
+        )
+        val movie = UnifiedMediaItem(
+            id = "jf:mov-1",
+            origin = MediaOrigin.JELLYFIN,
+            name = "Dune",
+            type = "Movie"
+        )
+
+        assertEquals("jf:show-42", SeriesTrackMemoryResolver.seriesKeyFor(jfEpisode))
+        assertEquals("smb:nas-anime-aot", SeriesTrackMemoryResolver.seriesKeyFor(smbEpisode))
+        assertNull(SeriesTrackMemoryResolver.seriesKeyFor(movie))
+
+        val pref = SeriesTrackPreference(audioLanguage = "jpn", subtitleLanguage = "eng")
+        assertEquals("jpn", SeriesTrackMemoryResolver.effectiveAudioLanguage("eng", pref))
+        assertEquals("eng", SeriesTrackMemoryResolver.effectiveSubtitleLanguage("off", pref))
+        assertEquals("eng", SeriesTrackMemoryResolver.effectiveAudioLanguage("eng", null))
+        assertEquals("off", SeriesTrackMemoryResolver.effectiveSubtitleLanguage("off", null))
+    }
+
+    @Test
+    fun libraryFilterEngineFiltersByUhdHdrUnwatchedAndDownloaded() {
+        val uhdWatched = UnifiedMediaItem(
+            id = "m1",
+            origin = MediaOrigin.JELLYFIN,
+            name = "Blade Runner 2049",
+            type = "Movie",
+            resolutionLabel = "4K",
+            hdrLabel = "Dolby Vision",
+            isPlayed = true
+        )
+        val sdrUnwatchedDownloaded = UnifiedMediaItem(
+            id = "m2",
+            origin = MediaOrigin.JELLYFIN,
+            name = "Arrival",
+            type = "Movie",
+            resolutionLabel = "1080p",
+            hdrLabel = "SDR",
+            isPlayed = false
+        )
+        val smbSeriesWith4kEp = UnifiedMediaItem(
+            id = "s1",
+            origin = MediaOrigin.SMB,
+            name = "Planet Earth",
+            type = "Series",
+            unplayedItemCount = 2,
+            smbEpisodes = listOf(
+                UnifiedMediaItem(
+                    id = "s1-e1",
+                    origin = MediaOrigin.SMB,
+                    name = "Ep 1",
+                    type = "Episode",
+                    resolutionLabel = "2160p",
+                    hdrLabel = "HDR10"
+                )
+            )
+        )
+        val all = listOf(uhdWatched, sdrUnwatchedDownloaded, smbSeriesWith4kEp)
+        val downloaded = setOf("m2", "s1-e1")
+
+        assertEquals(3, LibraryFilterEngine.filterItems(all, LibraryQuickFilter.ALL, downloaded).size)
+
+        val uhd = LibraryFilterEngine.filterItems(all, LibraryQuickFilter.UHD_HDR, downloaded)
+        assertEquals(listOf("m1", "s1"), uhd.map { it.id })
+
+        val unwatched = LibraryFilterEngine.filterItems(all, LibraryQuickFilter.UNWATCHED, downloaded)
+        assertEquals(listOf("m2", "s1"), unwatched.map { it.id })
+
+        val offlineOnly = LibraryFilterEngine.filterItems(all, LibraryQuickFilter.DOWNLOADED, downloaded)
+        assertEquals(listOf("m2", "s1"), offlineOnly.map { it.id })
+    }
+
+    @Test
+    fun similarMediaScorerRanksSharedCastAndGenreHighestAndExcludesSelf() {
+        val target = UnifiedMediaItem(
+            id = "t1",
+            origin = MediaOrigin.SMB,
+            name = "Interstellar",
+            type = "Movie",
+            productionYear = 2014,
+            genres = listOf("Sci-Fi", "Drama"),
+            cast = listOf(PersonInfo(id = "p1", name = "Matthew McConaughey", role = "Cooper"))
+        )
+        val closeMatch = UnifiedMediaItem(
+            id = "c1",
+            origin = MediaOrigin.SMB,
+            name = "Contact",
+            type = "Movie",
+            productionYear = 1997,
+            genres = listOf("Sci-Fi", "Drama"),
+            cast = listOf(PersonInfo(id = "p1", name = "Matthew McConaughey", role = "Palmer")),
+            communityRating = 7.5f
+        )
+        val genreMatch = UnifiedMediaItem(
+            id = "c2",
+            origin = MediaOrigin.SMB,
+            name = "Arrival",
+            type = "Movie",
+            productionYear = 2016,
+            genres = listOf("Sci-Fi"),
+            communityRating = 7.9f
+        )
+        val differentType = UnifiedMediaItem(
+            id = "c3",
+            origin = MediaOrigin.SMB,
+            name = "True Detective",
+            type = "Series",
+            productionYear = 2014,
+            genres = listOf("Drama"),
+            cast = listOf(PersonInfo(id = "p1", name = "Matthew McConaughey", role = "Rust"))
+        )
+
+        val results = SimilarMediaScorer.findSimilar(target, listOf(target, genreMatch, differentType, closeMatch))
+        assertEquals(listOf("c1", "c2"), results.map { it.id })
+    }
+
+    @Test
+    fun smbPruneDiffPrunesOnlyDeletedFilesUnderScannedFolderAndShare() {
+        val records = listOf(
+            SmbMediaRecord(
+                id = "r1",
+                shareId = "share-1",
+                relativePath = "Movies\\Action\\Dune.mkv",
+                fileName = "Dune.mkv",
+                title = "Dune",
+                mediaType = "Movie"
+            ),
+            SmbMediaRecord(
+                id = "r2",
+                shareId = "share-1",
+                relativePath = "Movies\\Action\\Deleted.mkv",
+                fileName = "Deleted.mkv",
+                title = "Deleted",
+                mediaType = "Movie"
+            ),
+            SmbMediaRecord(
+                id = "r3",
+                shareId = "share-1",
+                relativePath = "Movies\\Comedy\\KeepMe.mkv",
+                fileName = "KeepMe.mkv",
+                title = "KeepMe",
+                mediaType = "Movie"
+            ),
+            SmbMediaRecord(
+                id = "r4",
+                shareId = "share-2",
+                relativePath = "Movies\\Action\\OtherShare.mkv",
+                fileName = "OtherShare.mkv",
+                title = "OtherShare",
+                mediaType = "Movie"
+            )
+        )
+
+        val stale = SmbPruneDiff.findStaleRecordIds(
+            existingRecords = records,
+            shareId = "share-1",
+            folderPath = "Movies/Action/",
+            discoveredRelativePaths = setOf("movies\\action\\dune.mkv")
+        )
+        assertEquals(listOf("r2"), stale)
+        assertTrue(SmbPruneDiff.isUnderFolder("Movies\\Action\\Sub\\File.mkv", "movies/action"))
+        assertFalse(SmbPruneDiff.isUnderFolder("Movies\\Action2\\File.mkv", "Movies\\Action"))
+    }
+
+    @Test
+    fun backupCodecRoundTripsAndRedactsSmbPasswordsByDefault() {
+        val prefs = PlaybackPreferences(
+            preferredAudioLanguage = "jpn",
+            subtitleFontKey = "serif",
+            downloadWifiOnly = true,
+            autoDeleteWatchedDownloads = true
+        )
+        val seriesPrefs = mapOf("jf:show-1" to SeriesTrackPreference(audioLanguage = "jpn", subtitleLanguage = "eng"))
+        val shares = listOf(
+            SmbShareConfig(
+                id = "s1",
+                displayName = "NAS",
+                host = "192.168.1.10",
+                shareName = "Media",
+                username = "mediauser",
+                password = "super-secret-password"
+            )
+        )
+        val folders = listOf(IndexedSmbFolder(id = "f1", shareId = "s1", folderPath = "Movies", mediaKind = "MOVIE"))
+        val records = listOf(
+            SmbMediaRecord(
+                id = "smb:1",
+                shareId = "s1",
+                relativePath = "Movies\\Heat.mkv",
+                fileName = "Heat.mkv",
+                title = "Heat",
+                mediaType = "Movie",
+                positionMs = 640_000L
+            )
+        )
+
+        val redactedJson = NotJustFinBackupCodec.encode(prefs, seriesPrefs, shares, folders, records, includeSmbPasswords = false)
+        val decodedRedacted = NotJustFinBackupCodec.decode(redactedJson)
+        assertEquals("NotJustFin", decodedRedacted.app)
+        assertFalse(decodedRedacted.includesSmbPasswords)
+        assertEquals("", decodedRedacted.smbShares.first().password)
+        assertEquals("serif", decodedRedacted.playbackPreferences.subtitleFontKey)
+        assertTrue(decodedRedacted.playbackPreferences.downloadWifiOnly)
+        assertTrue(decodedRedacted.playbackPreferences.autoDeleteWatchedDownloads)
+        assertEquals("jpn", decodedRedacted.seriesTrackPreferences["jf:show-1"]?.audioLanguage)
+        assertEquals(640_000L, decodedRedacted.smbMediaRecords.first().positionMs)
+
+        val withPwJson = NotJustFinBackupCodec.encode(prefs, seriesPrefs, shares, folders, records, includeSmbPasswords = true)
+        val decodedWithPw = NotJustFinBackupCodec.decode(withPwJson)
+        assertTrue(decodedWithPw.includesSmbPasswords)
+        assertEquals("super-secret-password", decodedWithPw.smbShares.first().password)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun backupCodecRejectsUnrecognizedJson() {
+        NotJustFinBackupCodec.decode("""{"unrelated":true}""")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun backupCodecRejectsLegacyReelFinJson() {
+        NotJustFinBackupCodec.decode("""{"schemaVersion":1,"app":"ReelFin"}""")
+    }
+
+    @Test
+    fun localSubtitleMimeTypesAndLanguageCatalogIso2Mapping() {
+        assertEquals("text/vtt", LocalSubtitleImporter.mimeTypeForExtension("VTT"))
+        assertEquals("text/x-ssa", LocalSubtitleImporter.mimeTypeForExtension("ass"))
+        assertEquals("text/x-ssa", LocalSubtitleImporter.mimeTypeForExtension("ssa"))
+        assertEquals("application/x-subrip", LocalSubtitleImporter.mimeTypeForExtension("srt"))
+
+        assertEquals("en", LanguageCatalog.toIso2("eng"))
+        assertEquals("ja", LanguageCatalog.toIso2("jpn"))
+        assertEquals("en", LanguageCatalog.toIso2("en-US"))
+        assertEquals("it", LanguageCatalog.toIso2("ita"))
+        assertNull(LanguageCatalog.toIso2("auto"))
+        assertNull(LanguageCatalog.toIso2("off"))
+        assertNull(LanguageCatalog.toIso2("und"))
+    }
+
+    @Test
+    fun seriesTrackMemoryResolverDisambiguatesSameLanguageAndUndTracks() {
+        val animeSubTracks = listOf(
+            TrackMatchCandidate(index = 0, language = "eng", title = "Full Subtitles"),
+            TrackMatchCandidate(index = 1, language = "eng", title = "Signs & Songs"),
+            TrackMatchCandidate(index = 2, language = "jpn", title = "Japanese")
+        )
+        val pickedSigns = SeriesTrackMemoryResolver.findBestMatchingTrack(
+            candidates = animeSubTracks,
+            preferredLanguage = "eng",
+            titleHint = "Signs & Songs"
+        )
+        assertEquals(1, pickedSigns?.index)
+
+        val undTracks = listOf(
+            TrackMatchCandidate(index = 0, language = "und", title = "Director Commentary"),
+            TrackMatchCandidate(index = 1, language = "und", title = "Japanese 5.1")
+        )
+        val pickedUnd = SeriesTrackMemoryResolver.findBestMatchingTrack(
+            candidates = undTracks,
+            preferredLanguage = "und",
+            titleHint = "Japanese 5.1"
+        )
+        assertEquals(1, pickedUnd?.index)
+
+        // Falls back to language match if title hint isn't present on a later episode
+        val pickedLangFallback = SeriesTrackMemoryResolver.findBestMatchingTrack(
+            candidates = animeSubTracks,
+            preferredLanguage = "jpn",
+            titleHint = "Missing Title"
+        )
+        assertEquals(2, pickedLangFallback?.index)
+
+        // "off" must never auto-select a subtitle track
+        assertNull(
+            SeriesTrackMemoryResolver.findBestMatchingTrack(
+                candidates = animeSubTracks,
+                preferredLanguage = "off",
+                titleHint = "Signs & Songs"
+            )
+        )
+    }
+
+    @Test
+    fun smbBackupMergePlannerRemapsShareIdsWithoutOrphaningFoldersOrRecords() {
+        val existing = listOf(
+            SmbShareConfig(
+                id = "local-nas-uuid",
+                displayName = "Living Room NAS",
+                host = "nas.local",
+                shareName = "Media",
+                username = "guest",
+                password = "local-password"
+            )
+        )
+        val incomingShares = listOf(
+            SmbShareConfig(
+                id = "old-device-uuid",
+                displayName = "NAS Backup",
+                host = "NAS.LOCAL",
+                shareName = "media",
+                username = "guest",
+                password = ""
+            ),
+            SmbShareConfig(
+                id = "second-share-uuid",
+                displayName = "Backup Drive",
+                host = "192.168.1.50",
+                shareName = "Archive",
+                username = "admin",
+                password = "pw2"
+            )
+        )
+        val incomingFolders = listOf(
+            IndexedSmbFolder(id = "f1", shareId = "old-device-uuid", folderPath = "Anime", mediaKind = "SERIES"),
+            IndexedSmbFolder(id = "f2", shareId = "second-share-uuid", folderPath = "Movies", mediaKind = "MOVIE")
+        )
+        val incomingRecords = listOf(
+            SmbMediaRecord(
+                id = "smb:old-device-uuid:Anime\\Show\\E01.mkv",
+                shareId = "old-device-uuid",
+                relativePath = "Anime//Show\\\\E01.mkv",
+                fileName = "E01.mkv",
+                title = "Episode 1",
+                mediaType = "Episode",
+                positionMs = 420_000L
+            ),
+            SmbMediaRecord(
+                id = "smb:second-share-uuid:Movies\\Test.mkv",
+                shareId = "second-share-uuid",
+                relativePath = "Movies\\Test.mkv",
+                fileName = "Test.mkv",
+                title = "Test",
+                mediaType = "Movie"
+            )
+        )
+
+        val merged = SmbBackupMergePlanner.merge(
+            existingShares = existing,
+            incomingShares = incomingShares,
+            incomingFolders = incomingFolders,
+            incomingRecords = incomingRecords
+        )
+
+        assertEquals(2, merged.mergedShares.size)
+        assertEquals("local-nas-uuid", merged.mergedShares[0].id)
+        assertEquals("local-password", merged.mergedShares[0].password)
+        assertEquals("second-share-uuid", merged.mergedShares[1].id)
+
+        assertEquals("local-nas-uuid", merged.remappedFolders[0].shareId)
+        assertEquals("second-share-uuid", merged.remappedFolders[1].shareId)
+
+        assertEquals("local-nas-uuid", merged.remappedMediaRecords[0].shareId)
+        assertEquals("smb:local-nas-uuid:Anime\\Show\\E01.mkv", merged.remappedMediaRecords[0].id)
+        assertEquals(420_000L, merged.remappedMediaRecords[0].positionMs)
+        assertEquals("second-share-uuid", merged.remappedMediaRecords[1].shareId)
+        assertEquals("smb:second-share-uuid:Movies\\Test.mkv", merged.remappedMediaRecords[1].id)
+    }
+}

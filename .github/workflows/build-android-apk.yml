@@ -1,4 +1,4 @@
-name: Build & Release ReelFin Android APK
+name: Build & Release NotJustFin Android APK
 
 on:
   push:
@@ -59,30 +59,38 @@ jobs:
       - name: Restore Cached Fallback Android Signing Keystore
         uses: actions/cache@v6
         with:
-          path: ~/.reelfin-signing/reelfin-auto.jks
-          key: reelfin-signing-keystore-v2
+          path: ~/.notjustfin-signing/notjustfin-auto.jks
+          key: notjustfin-signing-keystore-v2
 
       - name: Prepare Consistent Android Signing Keystore
         env:
-          SECRET_KEYSTORE_B64: ${{ secrets.REELFIN_KEYSTORE_BASE64 }}
-          SECRET_KEYSTORE_PASS: ${{ secrets.REELFIN_KEYSTORE_PASSWORD }}
-          SECRET_KEY_ALIAS: ${{ secrets.REELFIN_KEY_ALIAS }}
-          SECRET_KEY_PASS: ${{ secrets.REELFIN_KEY_PASSWORD }}
+          NJF_KEYSTORE_B64: ${{ secrets.NOTJUSTFIN_KEYSTORE_BASE64 }}
+          NJF_KEYSTORE_PASS: ${{ secrets.NOTJUSTFIN_KEYSTORE_PASSWORD }}
+          NJF_KEY_ALIAS: ${{ secrets.NOTJUSTFIN_KEY_ALIAS }}
+          NJF_KEY_PASS: ${{ secrets.NOTJUSTFIN_KEY_PASSWORD }}
+          LEGACY_KEYSTORE_B64: ${{ secrets.REELFIN_KEYSTORE_BASE64 }}
+          LEGACY_KEYSTORE_PASS: ${{ secrets.REELFIN_KEYSTORE_PASSWORD }}
+          LEGACY_KEY_ALIAS: ${{ secrets.REELFIN_KEY_ALIAS }}
+          LEGACY_KEY_PASS: ${{ secrets.REELFIN_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          SECRET_KEYSTORE_B64="${NJF_KEYSTORE_B64:-$LEGACY_KEYSTORE_B64}"
+          SECRET_KEYSTORE_PASS="${NJF_KEYSTORE_PASS:-$LEGACY_KEYSTORE_PASS}"
+          SECRET_KEY_ALIAS="${NJF_KEY_ALIAS:-$LEGACY_KEY_ALIAS}"
+          SECRET_KEY_PASS="${NJF_KEY_PASS:-$LEGACY_KEY_PASS}"
           if [[ -n "$SECRET_KEYSTORE_B64" ]]; then
-            KEYSTORE_FILE="${RUNNER_TEMP}/reelfin-release.jks"
+            KEYSTORE_FILE="${RUNNER_TEMP}/notjustfin-release.jks"
             printf '%s' "$SECRET_KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
             STORE_PASS="${SECRET_KEYSTORE_PASS:-android}"
-            KEY_ALIAS="${SECRET_KEY_ALIAS:-reelfin}"
+            KEY_ALIAS="${SECRET_KEY_ALIAS:-notjustfin}"
             KEY_PASS="${SECRET_KEY_PASS:-$STORE_PASS}"
             echo "Using permanent GitHub Secret signing keystore (alias: ${KEY_ALIAS})"
           else
-            SIGNING_DIR="${HOME}/.reelfin-signing"
+            SIGNING_DIR="${HOME}/.notjustfin-signing"
             mkdir -p "$SIGNING_DIR"
-            KEYSTORE_FILE="${SIGNING_DIR}/reelfin-auto.jks"
+            KEYSTORE_FILE="${SIGNING_DIR}/notjustfin-auto.jks"
             STORE_PASS="android"
-            KEY_ALIAS="reelfin"
+            KEY_ALIAS="notjustfin"
             KEY_PASS="android"
             if [[ ! -f "$KEYSTORE_FILE" ]]; then
               echo "Generating new fallback signing keystore at ${KEYSTORE_FILE}..."
@@ -95,16 +103,16 @@ jobs:
                 -validity 10000 \
                 -storepass "$STORE_PASS" \
                 -keypass "$KEY_PASS" \
-                -dname "CN=ReelFin, OU=Android, O=ReelFin, L=Local, ST=NA, C=US"
+                -dname "CN=NotJustFin, OU=Android, O=NotJustFin, L=Local, ST=NA, C=US"
             else
               echo "Restored consistent fallback signing keystore from cache."
             fi
           fi
 
-          echo "REELFIN_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
-          echo "REELFIN_KEYSTORE_PASSWORD=${STORE_PASS}" >> "$GITHUB_ENV"
-          echo "REELFIN_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
-          echo "REELFIN_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
+          echo "NOTJUSTFIN_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+          echo "NOTJUSTFIN_KEYSTORE_PASSWORD=${STORE_PASS}" >> "$GITHUB_ENV"
+          echo "NOTJUSTFIN_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
+          echo "NOTJUSTFIN_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
 
           echo "Active APK Signing Certificate Fingerprint:"
           keytool -list -v -keystore "$KEYSTORE_FILE" -alias "$KEY_ALIAS" -storepass "$STORE_PASS" | grep -E "SHA256:|Valid from:" || true
@@ -114,11 +122,11 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Run Android Unit Tests
+      - name: Compile Debug Kotlin & Run Android Unit Tests
         working-directory: android-app
         run: |
           set -o pipefail
-          if ! gradle testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee gradle-test.log; then
+          if ! gradle compileDebugKotlin testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee gradle-test.log; then
             grep -E "^e: |FAILURE:|> Task .* FAILED|FAILED|Caused by:|AssertionError|Exception" gradle-test.log | head -n 30 | while IFS= read -r line; do
               echo "::error::$line"
             done
@@ -133,8 +141,8 @@ jobs:
         run: |
           set -o pipefail
           if ! gradle assembleRelease --no-daemon --stacktrace \
-            -PreelfinVersionName="$NEXT_VERSION" \
-            -PreelfinVersionCode="$VERSION_CODE" 2>&1 | tee gradle-build.log; then
+            -PnotjustfinVersionName="$NEXT_VERSION" \
+            -PnotjustfinVersionCode="$VERSION_CODE" 2>&1 | tee gradle-build.log; then
             grep -E "^e: |FAILURE:|> Task .* FAILED|Caused by:|Unsupported class file|Missing class|ERROR:|error:" gradle-build.log | head -n 20 | while IFS= read -r line; do
               echo "::error::$line"
             done
@@ -149,7 +157,7 @@ jobs:
       - name: Upload Backup APK Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ReelFin-Android-APK
+          name: NotJustFin-Android-APK
           path: ${{ steps.release.outputs.apk_name }}
 
       - name: Commit updated README, Changelog, and version metadata
@@ -196,7 +204,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release.outputs.tag }}
-          name: ReelFin ${{ steps.release.outputs.tag }}
+          name: NotJustFin ${{ steps.release.outputs.tag }}
           body_path: release-notes.md
           files: ${{ steps.release.outputs.apk_name }}
           draft: false

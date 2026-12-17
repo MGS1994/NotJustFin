@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="apk_updates" path="updates/" />
-    <external-files-path name="offline_downloads_ext" path="Movies/reelfin_downloads/" />
-    <files-path name="offline_downloads_int" path="reelfin_downloads/" />
+    <external-files-path name="offline_downloads_ext" path="Movies/notjustfin_downloads/" />
+    <files-path name="offline_downloads_int" path="notjustfin_downloads/" />
     <cache-path name="smb_subtitles" path="smb_subs/" />
 </paths>

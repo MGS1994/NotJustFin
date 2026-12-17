@@ -1,6 +1,6 @@
 # Changelog
 
-All notable updates to **ReelFin** are documented automatically on every GitHub release.
+All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
 ## v0.32.0 (2026-12-16)
 

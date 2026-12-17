@@ -27,7 +27,7 @@
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
-        android:theme="@style/Theme.ReelFin">
+        android:theme="@style/Theme.NotJustFin">
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -41,7 +41,7 @@
 
         <meta-data
             android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
-            android:value="com.reelfin.android.cast.ReelFinCastOptionsProvider" />
+            android:value="com.notjustfin.android.cast.NotJustFinCastOptionsProvider" />
 
         <service
             android:name=".player.SmbProxyForegroundService"
@@ -78,7 +78,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:host="play"
-                    android:scheme="reelfin" />
+                    android:scheme="notjustfin" />
             </intent-filter>
         </activity>
     </application>

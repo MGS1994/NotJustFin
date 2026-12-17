@@ -1,8 +1,8 @@
 # ==============================================================================
-# ReelFin R8 Full-Mode Minification & Resource Shrinking Rules
+# NotJustFin R8 Full-Mode Minification & Resource Shrinking Rules
 # ==============================================================================
 
--repackageclasses 'rf'
+-repackageclasses 'njf'
 -allowaccessmodification
 
 # Preserve generic type signatures & annotations required by Gson, Retrofit & R8 Full Mode
@@ -11,9 +11,9 @@
 # Keep Kotlin Metadata for Gson/Retrofit reflection on data classes & suspend endpoints
 -keep class kotlin.Metadata { *; }
 
-# Keep ReelFin data models, Retrofit service interfaces & SMB records
--keep class com.reelfin.android.data.** { *; }
--keep class com.reelfin.android.smb.** { *; }
+# Keep NotJustFin data models, Retrofit service interfaces & SMB records
+-keep class com.notjustfin.android.data.** { *; }
+-keep class com.notjustfin.android.smb.** { *; }
 
 # Keep AndroidX ViewModel / AndroidViewModel constructors invoked via reflection by ViewModelProvider
 -keep class * extends androidx.lifecycle.ViewModel {
@@ -49,7 +49,7 @@
 -dontwarn dev.jdtech.mpv.**
 
 # Keep Google Cast OptionsProvider (instantiated via manifest reflection), Cast SDK, MediaRouter & MediaStyle
--keep class com.reelfin.android.cast.ReelFinCastOptionsProvider { *; }
+-keep class com.notjustfin.android.cast.NotJustFinCastOptionsProvider { *; }
 -keep class com.google.android.gms.cast.** { *; }
 -keep class androidx.mediarouter.** { *; }
 -keep class androidx.media.** { *; }

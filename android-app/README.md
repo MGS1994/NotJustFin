@@ -1,4 +1,4 @@
-# ReelFin for Android, Android TV & Google TV
+# NotJustFin for Android, Android TV & Google TV
 
 Native Kotlin + Jetpack Compose (Material 3) client for **Jellyfin** and **SMB2/SMB3 network shares**, powered by **AndroidX Media3 ExoPlayer 1.6.1** (`OkHttpDataSource` + Jellyfin FFmpeg all-codec decoder).
 

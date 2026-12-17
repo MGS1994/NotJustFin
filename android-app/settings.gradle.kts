@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ReelFin"
+rootProject.name = "NotJustFin"
 include(":app")

@@ -19,54 +19,66 @@
         android:fillColor="#E5A93C"
         android:pathData="M0,0h4v180h-4z" />
 
-    <!-- ReelFin Circular Play Emblem (Left-Center) -->
+    <!-- NotJustFin Circular Play Emblem (Centered inside 40dp+ Safe Zone) -->
     <path
         android:fillColor="#14161E"
-        android:pathData="M86,52a38,38 0,1 1,0 76a38,38 0,1 1,0 -76z" />
+        android:pathData="M68,62a28,28 0,1 1,0 56a28,28 0,1 1,0 -56z" />
     <path
         android:fillColor="#00000000"
-        android:pathData="M86,52a38,38 0,1 1,0 76a38,38 0,1 1,0 -76z"
-        android:strokeWidth="5.5"
+        android:pathData="M68,62a28,28 0,1 1,0 56a28,28 0,1 1,0 -56z"
+        android:strokeWidth="4.5"
         android:strokeColor="#E5A93C" />
     <path
         android:fillColor="#E5A93C"
-        android:pathData="M77,71 L104,90 L77,109 Z" />
+        android:pathData="M61.5,76.5 L82,90 L61.5,103.5 Z" />
 
-    <!-- Geometric REELFIN Wordmark -->
-    <!-- R -->
+    <!-- Geometric NOTJUSTFIN Wordmark (Safe-zone padded: x=112..279.5, y=74..102) -->
+    <!-- N -->
     <path
         android:fillColor="#F5F7FA"
-        android:pathData="M144,68h15c6,0 10,3.5 10,9c0,4.5 -2.5,7.5 -6.5,8.5l7.5,14.5h-6.8l-6.8,-13.5h-5.4v13.5h-6V68zM150,73.2v8.2h8.5c3,0 4.6,-1.6 4.6,-4.1c0,-2.5 -1.6,-4.1 -4.6,-4.1H150z" />
-    <!-- E -->
+        android:pathData="M112,74h4.2l6.6,18.2V74h4.2v28h-4.2l-6.6,-18.2V102H112V74z" />
+    <!-- O -->
     <path
         android:fillColor="#F5F7FA"
-        android:pathData="M174,68h20v5.2h-14v7.8h12.2v5.1h-12.2v8.7h14.4v5.2h-20.4V68z" />
-    <!-- E -->
+        android:pathData="M130.5,81.5a7.5,7.5 0,1 1,15 0v13a7.5,7.5 0,1 1,-15 0zM134.9,81.5v13a3.1,3.1 0,1 0,6.2 0v-13a3.1,3.1 0,1 0,-6.2 0z" />
+    <!-- T -->
     <path
         android:fillColor="#F5F7FA"
-        android:pathData="M199,68h20v5.2h-14v7.8h12.2v5.1h-12.2v8.7h14.4v5.2h-20.4V68z" />
-    <!-- L -->
+        android:pathData="M149,74h15v4.5h-5.3v23.5h-4.4V78.5H149V74z" />
+    <!-- J -->
     <path
         android:fillColor="#F5F7FA"
-        android:pathData="M224,68h6v26.8h13v5.2h-19V68z" />
+        android:pathData="M176,74h4.5v21.5a6.5,6.5 0,0 1,-13 0v-2h4.4v2a2.1,2.1 0,0 0,4.1 0V74z" />
+    <!-- U -->
+    <path
+        android:fillColor="#F5F7FA"
+        android:pathData="M184,74h4.4v20.5a3.1,3.1 0,0 0,6.2 0V74h4.4v20.5a7.5,7.5 0,0 1,-15 0V74z" />
+    <!-- S -->
+    <path
+        android:fillColor="#F5F7FA"
+        android:pathData="M202.5,74h14v4.4h-9.6v7.4h9.6v16.2h-14v-4.4h9.6v-7.4h-9.6V74z" />
+    <!-- T -->
+    <path
+        android:fillColor="#F5F7FA"
+        android:pathData="M220,74h15v4.5h-5.3v23.5h-4.4V78.5H220V74z" />
     <!-- F (Cinema Amber) -->
     <path
         android:fillColor="#E5A93C"
-        android:pathData="M247,68h19.5v5.2h-13.5v8.2h11.8v5.1h-11.8V100h-6V68z" />
+        android:pathData="M239.5,74h13.5v4.5h-9.1v7.3h7.8v4.4h-7.8V102h-4.4V74z" />
     <!-- I (Cinema Amber) -->
     <path
         android:fillColor="#E5A93C"
-        android:pathData="M270.5,68h6v32h-6V68z" />
+        android:pathData="M256.5,74h4.5v28h-4.5V74z" />
     <!-- N (Cinema Amber) -->
     <path
         android:fillColor="#E5A93C"
-        android:pathData="M282,68h5.8l13.2,21.5V68h5.8v32h-5.6L287.8,78.2V100H282V68z" />
+        android:pathData="M264.5,74h4.2l6.6,18.2V74h4.2v28h-4.2l-6.6,-18.2V102h-4.2V74z" />
 
     <!-- Subtle Subtitle Bar -->
     <path
         android:fillColor="#3A3F4F"
-        android:pathData="M144,110h162.8v2h-162.8z" />
+        android:pathData="M112,110h167.5v2h-167.5z" />
     <path
         android:fillColor="#E5A93C"
-        android:pathData="M144,110h54v2h-54z" />
+        android:pathData="M112,110h56v2h-56z" />
 </vector>

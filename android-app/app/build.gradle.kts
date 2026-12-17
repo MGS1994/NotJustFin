@@ -5,15 +5,21 @@ plugins {
 }
 
 android {
-    namespace = "com.reelfin.android"
+    namespace = "com.notjustfin.android"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.reelfin.android"
+        applicationId = "com.notjustfin.android"
         minSdk = 26
         targetSdk = 35
-        val ciVersionName = (project.findProperty("reelfinVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.3.0"
-        val ciVersionCode = (project.findProperty("reelfinVersionCode") as? String)?.toIntOrNull() ?: 300
+        val ciVersionName = (
+            (project.findProperty("notjustfinVersionName") as? String)
+                ?: (project.findProperty("reelfinVersionName") as? String)
+            )?.takeIf { it.isNotBlank() } ?: "0.3.0"
+        val ciVersionCode = (
+            (project.findProperty("notjustfinVersionCode") as? String)
+                ?: (project.findProperty("reelfinVersionCode") as? String)
+            )?.toIntOrNull() ?: 300
         versionCode = ciVersionCode
         versionName = ciVersionName
 
@@ -27,10 +33,14 @@ android {
         }
     }
 
-    val ciKeystorePath = System.getenv("REELFIN_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
-    val ciKeystorePassword = System.getenv("REELFIN_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
-    val ciKeyAlias = System.getenv("REELFIN_KEY_ALIAS")?.takeIf { it.isNotBlank() }
-    val ciKeyPassword = System.getenv("REELFIN_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+    val ciKeystorePath = (System.getenv("NOTJUSTFIN_KEYSTORE_PATH") ?: System.getenv("REELFIN_KEYSTORE_PATH"))
+        ?.takeIf { it.isNotBlank() }
+    val ciKeystorePassword = (System.getenv("NOTJUSTFIN_KEYSTORE_PASSWORD") ?: System.getenv("REELFIN_KEYSTORE_PASSWORD"))
+        ?.takeIf { it.isNotBlank() }
+    val ciKeyAlias = (System.getenv("NOTJUSTFIN_KEY_ALIAS") ?: System.getenv("REELFIN_KEY_ALIAS"))
+        ?.takeIf { it.isNotBlank() }
+    val ciKeyPassword = (System.getenv("NOTJUSTFIN_KEY_PASSWORD") ?: System.getenv("REELFIN_KEY_PASSWORD"))
+        ?.takeIf { it.isNotBlank() }
     val hasExplicitReleaseSigning = ciKeystorePath != null &&
         file(ciKeystorePath).exists() &&
         ciKeystorePassword != null &&
