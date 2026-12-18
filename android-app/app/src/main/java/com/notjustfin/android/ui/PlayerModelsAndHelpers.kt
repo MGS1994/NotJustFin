@@ -8,6 +8,14 @@ import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.view.WindowManager
 import androidx.annotation.OptIn
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.C
@@ -20,9 +28,24 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import com.notjustfin.android.data.MediaSegmentInfo
+import com.notjustfin.android.data.PickedSubtitleFile
 import com.notjustfin.android.data.SmbShareConfig
+import com.notjustfin.android.data.UnifiedMediaItem
+import com.notjustfin.android.notifications.PlaybackNotificationController
+import com.notjustfin.android.player.AudioBoostController
+import com.notjustfin.android.player.CinemaFormatBadge
+import com.notjustfin.android.player.DisplayHdrCapabilitiesHelper
+import com.notjustfin.android.player.MpvPlaybackState
+import com.notjustfin.android.player.MpvPlayerController
+import com.notjustfin.android.player.ScrubPreviewFrame
 import com.notjustfin.android.player.TvFrameRateMatcher
+import com.notjustfin.android.smb.CachedSmbSubtitle
 import com.notjustfin.android.smb.SmbDataSource
+import kotlinx.coroutines.Job
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 internal enum class StreamProfile(
     val label: String,
@@ -309,3 +332,186 @@ internal fun formatAudioCodecLabel(sampleMimeType: String?, codecs: String?): St
         else -> "Audio"
     }
 }
+
+@Stable
+internal class PlayerFocusRefs {
+    val root = FocusRequester()
+    val playPause = FocusRequester()
+    val timeline = FocusRequester()
+    val settings = FocusRequester()
+    val speed = FocusRequester()
+    val sleep = FocusRequester()
+    val stream = FocusRequester()
+    val subtitles = FocusRequester()
+    val episodes = FocusRequester()
+    val info = FocusRequester()
+    val skipPill = FocusRequester()
+    val upNextPlay = FocusRequester()
+    val upNextCancel = FocusRequester()
+}
+
+@Stable
+internal class PlayerSessionState(
+    initialVolumeFraction: Float
+) {
+    val subtitleOffsetRef = AtomicLong(0L)
+    val latestMpvController = AtomicReference<MpvPlayerController?>(null)
+    val playbackNotifRef = AtomicReference<PlaybackNotificationController?>(null)
+    val audioBoostController = AudioBoostController()
+
+    var videoWidth by mutableIntStateOf(16)
+    var videoHeight by mutableIntStateOf(9)
+    var playbackSpeed by mutableFloatStateOf(1f)
+    var resizeModeIndex by mutableIntStateOf(0)
+    var isLandscape by mutableStateOf(true)
+    var isLocked by mutableStateOf(false)
+    var showHud by mutableStateOf(true)
+    var hudInteractionTick by mutableIntStateOf(0)
+    var trackSubTab by mutableIntStateOf(0)
+    var showElapsedTime by mutableStateOf(false)
+    var toastLabel by mutableStateOf<String?>(null)
+    var lastLoadedItemId by mutableStateOf<String?>(null)
+    var exitRequested by mutableStateOf(false)
+
+    var sleepOption by mutableStateOf(SleepTimerOption.OFF)
+    var sleepEndMs by mutableLongStateOf(0L)
+    var sleepRemainingMin by mutableIntStateOf(0)
+
+    var isPlaying by mutableStateOf(false)
+    var isBuffering by mutableStateOf(true)
+    var scrubCommitJob by mutableStateOf<Job?>(null)
+
+    var volumeFraction by mutableFloatStateOf(initialVolumeFraction)
+    var brightnessLevel by mutableFloatStateOf(0.65f)
+    var showVolumePill by mutableStateOf(false)
+    var showBrightnessPill by mutableStateOf(false)
+    var pillHideTick by mutableIntStateOf(0)
+    var seekBadgeText by mutableStateOf<String?>(null)
+    var seekBadgeOnLeft by mutableStateOf(false)
+}
+
+@Stable
+internal class PlayerSeriesDrawerState {
+    var episodeSeasons by mutableStateOf<List<Pair<String, String>>>(emptyList())
+    var selectedEpisodeSeasonKey by mutableStateOf<String?>(null)
+    var episodesBySeasonMap by mutableStateOf<Map<String, List<UnifiedMediaItem>>>(emptyMap())
+    var isLoadingEpisodes by mutableStateOf(false)
+    var episodesError by mutableStateOf<String?>(null)
+    var episodesReloadTick by mutableIntStateOf(0)
+    var lastHandledReloadTick by mutableIntStateOf(0)
+    var lastSyncedEpisodeIdForDrawer by mutableStateOf<String?>(null)
+}
+
+@Stable
+internal class PlayerItemState(
+    initialItem: UnifiedMediaItem,
+    initialStartPosMs: Long,
+    isExternal: Boolean,
+    isOffline: Boolean,
+    isSmb: Boolean
+) {
+    var jfItem by mutableStateOf(initialItem.jellyfinItem)
+    var resolvedLogoUrl by mutableStateOf(initialItem.logoUrl)
+    var logoLoadFailed by mutableStateOf(false)
+
+    var detectedDvProfile5 by mutableStateOf(
+        DisplayHdrCapabilitiesHelper.itemHasDolbyVisionProfile5(initialItem.jellyfinItem)
+    )
+    var runtimeForceDvToHevc by mutableStateOf(false)
+    var runtimeForceStereoPcm by mutableStateOf(false)
+    var mpvHlsRecoveryTried by mutableStateOf(false)
+    var activeCompressedPassthrough by mutableStateOf(false)
+
+    var mpvFallbackTriggered by mutableStateOf(false)
+    var mpvFallbackReason by mutableStateOf("")
+    var mpvController by mutableStateOf<MpvPlayerController?>(null)
+    var mpvState by mutableStateOf(MpvPlaybackState())
+    val activeInAppSmbProxyUrlRef = AtomicReference<String?>(null)
+
+    var streamProfile by mutableStateOf(StreamProfile.DIRECT)
+    var preferExtensionDecoders by mutableStateOf(false)
+    var directEndpointStage by mutableIntStateOf(0)
+    var activeDirectEndpointLabel by mutableStateOf("Static Stream")
+    var playerErrorDetail by mutableStateOf<String?>(null)
+    var activePlaySessionId by mutableStateOf<String?>(null)
+    var activeMediaSourceId by mutableStateOf(
+        initialItem.jellyfinItem?.primaryMediaSource?.id?.takeIf { it.isNotBlank() } ?: initialItem.jellyfinItem?.id
+    )
+    var retryCounter by mutableIntStateOf(0)
+    var autoRetryCount by mutableIntStateOf(0)
+    var selectedServerAudioIndex by mutableStateOf(
+        initialItem.jellyfinItem?.audioStreams?.firstOrNull { it.isDefault }?.index
+            ?: initialItem.jellyfinItem?.audioStreams?.firstOrNull()?.index
+    )
+    var selectedExternalSubIndex by mutableStateOf<Int?>(null)
+    var pickedLocalSub by mutableStateOf<PickedSubtitleFile?>(null)
+    var smbExternalSubs by mutableStateOf<List<CachedSmbSubtitle>>(emptyList())
+    var disableSmbExternalSubs by mutableStateOf(false)
+
+    var subtitleOffsetMs by mutableLongStateOf(0L)
+    var audioOffsetMs by mutableLongStateOf(0L)
+
+    var serverSegments by mutableStateOf<List<MediaSegmentInfo>>(emptyList())
+    var autoSkippedIntro by mutableStateOf(false)
+    var isPlaybackEnded by mutableStateOf(false)
+    var upNextDismissed by mutableStateOf(false)
+    var upNextCountdownSec by mutableIntStateOf(10)
+    var matchedDisplayHz by mutableStateOf<Float?>(null)
+
+    var embeddedAudioTracks by mutableStateOf<List<EmbeddedTrackOption>>(emptyList())
+    var embeddedSubtitleTracks by mutableStateOf<List<EmbeddedTrackOption>>(emptyList())
+    var appliedAudioDisambiguation by mutableStateOf(false)
+    var appliedSubDisambiguation by mutableStateOf(false)
+    var telemetry by mutableStateOf(
+        LiveMediaTelemetry(
+            resolutionTag = initialItem.resolutionLabel.orEmpty(),
+            hdrTag = initialItem.hdrLabel.orEmpty(),
+            videoCodec = when {
+                isExternal -> "Local File / Stream"
+                isOffline -> "Offline Local · FFmpeg"
+                isSmb -> "SMB Direct · FFmpeg"
+                else -> "Hardware + FFmpeg"
+            },
+            audioCodec = initialItem.audioLabel.orEmpty()
+        )
+    )
+
+    var drawerTab by mutableStateOf<PlayerDrawerTab?>(null)
+    var pausedByEpisodesDrawer by mutableStateOf(false)
+    var previousDrawerTab by mutableStateOf<PlayerDrawerTab?>(null)
+
+    var positionMs by mutableLongStateOf(initialStartPosMs)
+    var bufferedMs by mutableLongStateOf(0L)
+    var durationMs by mutableLongStateOf(initialItem.runtimeSeconds * 1000L)
+    var isScrubbing by mutableStateOf(false)
+    var scrubPositionMs by mutableLongStateOf(0L)
+    var scrubOriginMs by mutableLongStateOf(0L)
+    var scrubStreakCount by mutableIntStateOf(0)
+    var scrubLastDir by mutableIntStateOf(0)
+    var scrubLastEventMs by mutableLongStateOf(0L)
+    var scrubStepLabel by mutableStateOf("")
+    var lastOpenedDrawerTab by mutableStateOf<PlayerDrawerTab?>(null)
+    var pendingFocusTimeline by mutableStateOf(false)
+    var dismissedSkipSegmentKey by mutableStateOf<String?>(null)
+    var skipPillFocused by mutableStateOf(false)
+    var upNextFocused by mutableStateOf(false)
+    var sleepEndedPlayback by mutableStateOf(false)
+    var completionExitTriggered by mutableStateOf(false)
+    var playerError by mutableStateOf<String?>(null)
+
+    var hasSentStartScrobble by mutableStateOf(false)
+    var prevScrobblePlaying by mutableStateOf(false)
+    var scrubPreviewFrame by mutableStateOf<ScrubPreviewFrame?>(null)
+    var visibleCinemaBadge by mutableStateOf<CinemaFormatBadge?>(null)
+    var lastShownBadgeKey by mutableStateOf<String?>(null)
+
+    val latestPositionRef = AtomicLong(initialStartPosMs)
+    val latestDurationRef = AtomicLong(initialItem.runtimeSeconds * 1000L)
+    val itemJfRef = AtomicReference(initialItem.jellyfinItem)
+    val itemMediaSourceIdRef = AtomicReference(
+        initialItem.jellyfinItem?.primaryMediaSource?.id?.takeIf { it.isNotBlank() } ?: initialItem.jellyfinItem?.id
+    )
+    val itemPlaySessionIdRef = AtomicReference<String?>(null)
+    val itemWasTranscodingRef = AtomicBoolean(false)
+}
+

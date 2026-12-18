@@ -15,6 +15,7 @@ import android.view.Display
 import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.util.UnstableApi
@@ -412,7 +413,7 @@ object HdmiAudioCapabilitiesHelper {
         if (useStereoPcm) {
             @Suppress("DEPRECATION")
             builder.setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
-            builder.setAudioProcessors(arrayOf(buildStereoDownmixProcessor()))
+            builder.setAudioProcessors(arrayOf<AudioProcessor>(buildStereoDownmixProcessor()))
         } else if (mode.equals("force", ignoreCase = true)) {
             val encodings = mutableListOf(
                 C.ENCODING_PCM_16BIT,
