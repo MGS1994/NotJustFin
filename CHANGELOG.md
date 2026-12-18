@@ -2,6 +2,10 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.35.0 (2026-12-18)
+
+- fix(ui/smb): improve TV focus handling and error resilience (`3407fda`)
+
 ## v0.34.0 (2026-12-18)
 
 - test(android): update unit tests for model and router changes (`2a8ffed`)
