@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -406,10 +407,8 @@ internal fun HomeScreen(
 
         val fallbackContentFocus = contentFocusRequester ?: remember { FocusRequester() }
         LaunchedEffect(firstShelfKey) {
-            if (firstShelfKey != null) {
-                delay(90)
-                runCatching { fallbackContentFocus.requestFocus() }
-            }
+            delay(90)
+            runCatching { fallbackContentFocus.requestFocus() }
         }
 
         Box(
@@ -824,6 +823,28 @@ internal fun HomeScreen(
                                         onClick = { onSelect(item) }
                                     )
                                 }
+                            }
+                        }
+                    }
+
+                    if (firstShelfKey == null) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = horizontalPad, vertical = 40.dp)
+                                    .focusRequester(fallbackContentFocus)
+                                    .focusProperties {
+                                        if (railFocusRequester != null) left = railFocusRequester
+                                    }
+                                    .focusable(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Your cinema library is ready. Add or scan a media folder to begin.",
+                                    color = TextSecondary,
+                                    fontSize = 14.sp
+                                )
                             }
                         }
                     }
@@ -1387,6 +1408,7 @@ internal fun BrowseScreen(
     val searchFieldFocus = if (hasSearchField) entryFocus else remember { FocusRequester() }
     val firstGridFocus = if (!hasSearchField && filtered.isNotEmpty()) entryFocus else remember { FocusRequester() }
     val firstSortFocus = if (!hasSearchField && filtered.isEmpty() && hasSortRow) entryFocus else remember { FocusRequester() }
+    val emptyFallbackFocus = if (!hasSearchField && !hasSortRow && filtered.isEmpty()) entryFocus else remember { FocusRequester() }
     val firstQuickFilterFocus = remember { FocusRequester() }
     val firstGenreFocus = remember { FocusRequester() }
 
@@ -1744,7 +1766,15 @@ internal fun BrowseScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(bottom = 100.dp),
+                        .padding(bottom = 100.dp)
+                        .focusRequester(emptyFallbackFocus)
+                        .focusProperties {
+                            if (railFocusRequester != null) left = railFocusRequester
+                            if (hasGenreRow) up = firstGenreFocus
+                            else if (hasSortRow) up = firstSortFocus
+                            else if (hasSearchField) up = searchFieldFocus
+                        }
+                        .focusable(),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(

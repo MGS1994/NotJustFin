@@ -4,6 +4,7 @@ import android.content.Context
 import com.hierynomus.smbj.share.DiskShare
 import com.notjustfin.android.data.SmbPruneDiff
 import com.notjustfin.android.data.SmbShareConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -91,8 +92,12 @@ object SmbLibraryScraper {
                                 it.isNfo && (it.name.equals("movie.nfo", true) || it.name.equals("tvshow.nfo", true))
                             }
                             val nfo = nfoEntry?.let { entry ->
-                                SmbClientManager.readSmallFileOnShare(ds, entry.relativePath, maxBytes = 1024 * 1024)
-                                    ?.let { MediaFilenameParser.parseNfoXml(it) }
+                                try {
+                                    SmbClientManager.readSmallFileOnShare(ds, entry.relativePath, maxBytes = 1024 * 1024)
+                                        ?.let { MediaFilenameParser.parseNfoXml(it) }
+                                } catch (_: Throwable) {
+                                    null
+                                }
                             }
 
                             // 2. Check & cache local artwork in same SMB directory
@@ -143,7 +148,13 @@ object SmbLibraryScraper {
                                 val seriesMeta = if (seriesMetaCache.containsKey(cacheKey)) {
                                     seriesMetaCache[cacheKey]
                                 } else {
-                                    OpenMetadataClient.resolveSeries(showQuery, year).also {
+                                    try {
+                                        OpenMetadataClient.resolveSeries(showQuery, year)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Throwable) {
+                                        null
+                                    }.also {
                                         seriesMetaCache[cacheKey] = it
                                     }
                                 }
@@ -173,7 +184,13 @@ object SmbLibraryScraper {
                                     matchSource = "OPEN_META"
                                 }
                             } else {
-                                val movieMeta = OpenMetadataClient.resolveMovie(title, year)
+                                val movieMeta = try {
+                                    OpenMetadataClient.resolveMovie(title, year)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    null
+                                }
                                 if (movieMeta != null) {
                                     title = movieMeta.title.ifBlank { title }
                                     year = year ?: movieMeta.year
@@ -238,6 +255,10 @@ object SmbLibraryScraper {
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            0
         } finally {
             runCatching { client.close() }
             onProgress(SmbScrapeProgress(isRunning = false))
@@ -283,7 +304,13 @@ object SmbLibraryScraper {
                     )
                 )
 
-                val meta = OpenMetadataClient.resolveMovie(movie.title, movie.year) ?: continue
+                val meta = try {
+                    OpenMetadataClient.resolveMovie(movie.title, movie.year)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
                 val updated = movie.copy(
                     title = meta.title.ifBlank { movie.title },
                     year = movie.year ?: meta.year,
@@ -315,7 +342,13 @@ object SmbLibraryScraper {
                     )
                 )
 
-                val meta = OpenMetadataClient.resolveSeries(queryTitle, rep.year) ?: continue
+                val meta = try {
+                    OpenMetadataClient.resolveSeries(queryTitle, rep.year)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
                 val resolvedShowTitle = meta.title.ifBlank { queryTitle }
                 val newSeriesKey = "smb_series:${resolvedShowTitle.lowercase().trim()}"
 
@@ -348,6 +381,10 @@ object SmbLibraryScraper {
                     updatedCount++
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Keep partial backfill progress if network/database throws mid-pass
         } finally {
             onProgress(SmbScrapeProgress(isRunning = false))
         }
@@ -421,7 +458,11 @@ object SmbLibraryScraper {
         out: MutableList<Pair<SmbRemoteEntry, List<SmbRemoteEntry>>>
     ) {
         if (depth > 4) return
-        val entries = SmbClientManager.listDirectoryOnShare(diskShare, currentPath)
+        val entries = try {
+            SmbClientManager.listDirectoryOnShare(diskShare, currentPath)
+        } catch (_: Throwable) {
+            return
+        }
         val videos = entries.filter { entry ->
             entry.isVideo &&
                 entry.sizeBytes > 15L * 1024L * 1024L &&
@@ -431,7 +472,7 @@ object SmbLibraryScraper {
 
         entries.filter { it.isDirectory }.forEach { dir ->
             val lower = dir.name.lowercase()
-            if (lower !in setOf("subs", "subtitles", "extras", "featurettes", "sample", ".trash")) {
+            if (lower !in setOf("subs", "subtitles", "extras", "featurettes", "sample", ".trash", "\$recycle.bin", "system volume information")) {
                 collectVideosRecursive(diskShare, dir.relativePath, depth + 1, out)
             }
         }
@@ -454,9 +495,11 @@ object SmbLibraryScraper {
         if (localFile.exists() && localFile.length() > 0L) {
             return localFile.toURI().toString()
         }
-        val bytes = SmbClientManager.readSmallFileOnShare(diskShare, match.relativePath, maxBytes = 4 * 1024 * 1024)
-            ?: return null
-        localFile.writeBytes(bytes)
-        return localFile.toURI().toString()
+        return runCatching {
+            val bytes = SmbClientManager.readSmallFileOnShare(diskShare, match.relativePath, maxBytes = 4 * 1024 * 1024)
+                ?: return@runCatching null
+            localFile.writeBytes(bytes)
+            localFile.toURI().toString()
+        }.getOrNull()
     }
 }

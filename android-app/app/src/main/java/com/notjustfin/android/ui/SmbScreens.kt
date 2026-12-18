@@ -361,6 +361,11 @@ fun SmbFoldersAndManagerScreen(
     val scanFocus = remember { FocusRequester() }
     val addManualFocus = remember { FocusRequester() }
     val finishFocus = remember { FocusRequester() }
+    val dirBackFocus = remember { FocusRequester() }
+    val dirRefreshFocus = remember { FocusRequester() }
+    val fallbackBrowseFocus = remember { FocusRequester() }
+    val browseEntryFocus = contentFocusRequester ?: fallbackBrowseFocus
+    var wasBrowsingShare by remember { mutableStateOf(false) }
 
     fun triggerLanScan() {
         if (scanningLan) return
@@ -392,11 +397,22 @@ fun SmbFoldersAndManagerScreen(
         }
     }
 
-    // Place initial TV focus squarely on Scan LAN button during setup wizard
-    LaunchedEffect(isTv, isSetupFlow, activeShare) {
-        if (isTv && isSetupFlow && activeShare == null) {
+    // Keep TV D-pad focus cleanly anchored when entering setup, entering an SMB share, or returning to shares
+    LaunchedEffect(isTv, isSetupFlow, activeShare?.id, currentPath) {
+        if (!isTv) return@LaunchedEffect
+        val share = activeShare
+        if (share != null) {
+            wasBrowsingShare = true
+            delay(80)
+            runCatching { browseEntryFocus.requestFocus() }
+        } else if (isSetupFlow) {
+            wasBrowsingShare = false
             delay(80)
             runCatching { scanFocus.requestFocus() }
+        } else if (wasBrowsingShare) {
+            wasBrowsingShare = false
+            delay(80)
+            runCatching { browseEntryFocus.requestFocus() }
         }
     }
 
@@ -458,8 +474,10 @@ fun SmbFoldersAndManagerScreen(
                             .weight(1f)
                             .focusRequester(scanFocus)
                             .focusProperties {
-                                up = backFocus
-                                left = backFocus
+                                if (onOpenSettings != null) {
+                                    up = backFocus
+                                    left = backFocus
+                                }
                                 right = addManualFocus
                                 if (discoveredHosts.isEmpty() && shares.isEmpty() && onFinishSetup != null) {
                                     down = finishFocus
@@ -482,7 +500,9 @@ fun SmbFoldersAndManagerScreen(
                             .weight(1f)
                             .focusRequester(addManualFocus)
                             .focusProperties {
-                                up = backFocus
+                                if (onOpenSettings != null) {
+                                    up = backFocus
+                                }
                                 left = scanFocus
                                 if (discoveredHosts.isEmpty() && shares.isEmpty() && onFinishSetup != null) {
                                     down = finishFocus
@@ -502,7 +522,9 @@ fun SmbFoldersAndManagerScreen(
                             .fillMaxWidth()
                             .focusRequester(scanFocus)
                             .focusProperties {
-                                up = backFocus
+                                if (onOpenSettings != null) {
+                                    up = backFocus
+                                }
                                 down = addManualFocus
                             }
                     )
@@ -704,7 +726,9 @@ fun SmbFoldersAndManagerScreen(
                         .fillMaxWidth()
                         .focusRequester(finishFocus)
                         .focusProperties {
-                            left = backFocus
+                            if (onOpenSettings != null) {
+                                left = backFocus
+                            }
                             if (discoveredHosts.isEmpty() && shares.isEmpty()) {
                                 up = if (isTv) scanFocus else addManualFocus
                             }
@@ -739,7 +763,14 @@ fun SmbFoldersAndManagerScreen(
                                 } else {
                                     currentPath = SmbClientManager.parentPath(currentPath)
                                 }
-                            }
+                            },
+                            modifier = Modifier
+                                .focusRequester(dirBackFocus)
+                                .focusProperties {
+                                    if (railFocusRequester != null) left = railFocusRequester
+                                    right = dirRefreshFocus
+                                    down = browseEntryFocus
+                                }
                         )
                         Spacer(Modifier.width(12.dp))
                     }
@@ -751,9 +782,10 @@ fun SmbFoldersAndManagerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (activeShare != null) {
+                        val shareHeader = activeShare
+                        if (shareHeader != null) {
                             Text(
-                                text = "/${activeShare!!.shareName}" + if (currentPath.isNotBlank()) "/${currentPath.replace('\\', '/')}" else "",
+                                text = "/${shareHeader.shareName}" + if (currentPath.isNotBlank()) "/${currentPath.replace('\\', '/')}" else "",
                                 color = TextSecondary,
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -772,6 +804,9 @@ fun SmbFoldersAndManagerScreen(
                             onClick = {
                                 prefillHost = ""
                                 showAddShareDialog = true
+                            },
+                            modifier = Modifier.focusProperties {
+                                if (railFocusRequester != null) left = railFocusRequester
                             }
                         )
                     } else {
@@ -788,7 +823,13 @@ fun SmbFoldersAndManagerScreen(
                                         .onFailure { dirError = it.message }
                                     loadingDir = false
                                 }
-                            }
+                            },
+                            modifier = Modifier
+                                .focusRequester(dirRefreshFocus)
+                                .focusProperties {
+                                    left = dirBackFocus
+                                    down = browseEntryFocus
+                                }
                         )
                     }
                 }
@@ -800,8 +841,8 @@ fun SmbFoldersAndManagerScreen(
                 }
             }
 
-            if (activeShare != null) {
-                val sh = activeShare!!
+            val currentShare = activeShare
+            if (currentShare != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -812,7 +853,13 @@ fun SmbFoldersAndManagerScreen(
                         icon = Icons.Default.Folder,
                         primary = true,
                         onClick = { indexTargetPath = currentPath },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(browseEntryFocus)
+                            .focusProperties {
+                                up = dirBackFocus
+                                if (railFocusRequester != null) left = railFocusRequester
+                            }
                     )
                 }
 
@@ -849,7 +896,7 @@ fun SmbFoldersAndManagerScreen(
                         items(visibleEntries, key = { it.relativePath }) { entry ->
                             val record = if (entry.isVideo) {
                                 remember(entry.relativePath) {
-                                    smbDb.getMediaById(SmbCatalogDatabase.makeItemId(sh.id, entry.relativePath))
+                                    smbDb.getMediaById(SmbCatalogDatabase.makeItemId(currentShare.id, entry.relativePath))
                                 }
                             } else null
 
@@ -859,6 +906,9 @@ fun SmbFoldersAndManagerScreen(
                                 border = BorderStroke(1.dp, HairlineBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusProperties {
+                                        if (railFocusRequester != null) left = railFocusRequester
+                                    }
                                     .bouncyClickable(
                                         scaleDown = 0.98f,
                                         focusShape = RoundedCornerShape(14.dp),
@@ -868,7 +918,7 @@ fun SmbFoldersAndManagerScreen(
                                             currentPath = entry.relativePath
                                         } else {
                                             val playable = UnifiedMediaMapper.fromRawSmbVideo(
-                                                share = sh,
+                                                share = currentShare,
                                                 relativePath = entry.relativePath,
                                                 fileName = entry.name,
                                                 existingRecord = record
@@ -1056,6 +1106,9 @@ fun SmbFoldersAndManagerScreen(
                                         onClick = {
                                             prefillHost = ""
                                             showAddShareDialog = true
+                                        },
+                                        modifier = Modifier.focusProperties {
+                                            if (railFocusRequester != null) left = railFocusRequester
                                         }
                                     )
                                 }
@@ -1069,6 +1122,9 @@ fun SmbFoldersAndManagerScreen(
                                 border = BorderStroke(1.dp, HairlineBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusProperties {
+                                        if (railFocusRequester != null) left = railFocusRequester
+                                    }
                                     .bouncyClickable(
                                         scaleDown = 0.98f,
                                         focusShape = RoundedCornerShape(16.dp),
@@ -1173,7 +1229,16 @@ fun SmbFoldersAndManagerScreen(
     }
 
     // Index Folder Mode Picker Dialog
-    if (indexTargetPath != null && activeShare != null) {
+    val modalTargetShare = activeShare
+    val modalTargetPath = indexTargetPath
+    if (modalTargetPath != null && modalTargetShare != null) {
+        val firstOptionFocus = remember { FocusRequester() }
+        LaunchedEffect(isTv, modalTargetShare.id, modalTargetPath) {
+            if (isTv) {
+                delay(60)
+                runCatching { firstOptionFocus.requestFocus() }
+            }
+        }
         AlertDialog(
             onDismissRequest = { indexTargetPath = null },
             containerColor = CarbonSurface,
@@ -1182,7 +1247,7 @@ fun SmbFoldersAndManagerScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Choose how NotJustFin should scrape files inside /${indexTargetPath!!.ifBlank { activeShare!!.shareName }.replace('\\', '/')}:",
+                        text = "Choose how NotJustFin should scrape files inside /${modalTargetPath.ifBlank { modalTargetShare.shareName }.replace('\\', '/')}:",
                         color = TextSecondary,
                         fontSize = 13.sp
                     )
@@ -1190,19 +1255,20 @@ fun SmbFoldersAndManagerScreen(
                         "AUTO" to "Auto-Detect Movies & TV Shows",
                         "MOVIE" to "Movies Only",
                         "TV" to "TV Shows Only"
-                    ).forEach { (kind, label) ->
+                    ).forEachIndexed { idx, (kind, label) ->
                         Surface(
                             color = CarbonElevated,
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, HairlineBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .then(if (idx == 0) Modifier.focusRequester(firstOptionFocus) else Modifier)
                                 .bouncyClickable(
                                     scaleDown = 0.97f,
                                     focusShape = RoundedCornerShape(14.dp),
                                     focusScale = 1.02f
                                 ) {
-                                    onIndexAndScrapeFolder(activeShare!!, indexTargetPath!!, kind)
+                                    onIndexAndScrapeFolder(modalTargetShare, modalTargetPath, kind)
                                     indexTargetPath = null
                                 }
                         ) {

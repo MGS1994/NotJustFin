@@ -221,12 +221,16 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
         if (wantsSmb && !hasAutoBackfilled) {
             hasAutoBackfilled = true
             viewModelScope.launch {
-                val updated = SmbLibraryScraper.backfillMissingMetadata(
-                    db = smbDb,
-                    onProgress = { prog -> _uiState.update { it.copy(scrapeProgress = prog) } }
-                )
-                if (updated > 0) {
-                    refreshLibrary()
+                runSuspendCatching {
+                    val updated = SmbLibraryScraper.backfillMissingMetadata(
+                        db = smbDb,
+                        onProgress = { prog -> _uiState.update { it.copy(scrapeProgress = prog) } }
+                    )
+                    if (updated > 0) {
+                        refreshLibrary()
+                    }
+                }.onFailure {
+                    _uiState.update { it.copy(scrapeProgress = SmbScrapeProgress(isRunning = false)) }
                 }
             }
         }
@@ -387,21 +391,30 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
         )
         scrapeJob?.cancel()
         scrapeJob = viewModelScope.launch {
-            val initialFolders = withContext(Dispatchers.IO) {
-                smbDb.upsertIndexedFolder(folder)
-                smbDb.getIndexedFolders()
+            runSuspendCatching {
+                val initialFolders = withContext(Dispatchers.IO) {
+                    smbDb.upsertIndexedFolder(folder)
+                    smbDb.getIndexedFolders()
+                }
+                _uiState.update { it.copy(indexedFolders = initialFolders) }
+                SmbLibraryScraper.scrapeIndexedFolder(
+                    context = getApplication(),
+                    share = share,
+                    folder = folder,
+                    db = smbDb,
+                    onProgress = { prog -> _uiState.update { it.copy(scrapeProgress = prog) } }
+                )
+                val updatedFolders = withContext(Dispatchers.IO) { smbDb.getIndexedFolders() }
+                _uiState.update { it.copy(indexedFolders = updatedFolders) }
+                refreshLibrary()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        scrapeProgress = SmbScrapeProgress(isRunning = false),
+                        loadError = err.message ?: "Unable to scrape SMB folder"
+                    )
+                }
             }
-            _uiState.update { it.copy(indexedFolders = initialFolders) }
-            SmbLibraryScraper.scrapeIndexedFolder(
-                context = getApplication(),
-                share = share,
-                folder = folder,
-                db = smbDb,
-                onProgress = { prog -> _uiState.update { it.copy(scrapeProgress = prog) } }
-            )
-            val updatedFolders = withContext(Dispatchers.IO) { smbDb.getIndexedFolders() }
-            _uiState.update { it.copy(indexedFolders = updatedFolders) }
-            refreshLibrary()
         }
     }
 
@@ -409,27 +422,36 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
         val currentShares = _uiState.value.smbShares.associateBy { it.id }
         scrapeJob?.cancel()
         scrapeJob = viewModelScope.launch {
-            val folders = withContext(Dispatchers.IO) { smbDb.getIndexedFolders() }
-            if (folders.isNotEmpty()) {
-                for (folder in folders) {
-                    val share = currentShares[folder.shareId] ?: continue
-                    SmbLibraryScraper.scrapeIndexedFolder(
-                        context = getApplication(),
-                        share = share,
-                        folder = folder,
+            runSuspendCatching {
+                val folders = withContext(Dispatchers.IO) { smbDb.getIndexedFolders() }
+                if (folders.isNotEmpty()) {
+                    for (folder in folders) {
+                        val share = currentShares[folder.shareId] ?: continue
+                        SmbLibraryScraper.scrapeIndexedFolder(
+                            context = getApplication(),
+                            share = share,
+                            folder = folder,
+                            db = smbDb,
+                            onProgress = { prog -> _uiState.update { it.copy(scrapeProgress = prog) } }
+                        )
+                    }
+                    val updatedFolders = withContext(Dispatchers.IO) { smbDb.getIndexedFolders() }
+                    _uiState.update { it.copy(indexedFolders = updatedFolders) }
+                } else {
+                    SmbLibraryScraper.backfillMissingMetadata(
                         db = smbDb,
                         onProgress = { prog -> _uiState.update { it.copy(scrapeProgress = prog) } }
                     )
                 }
-                val updatedFolders = withContext(Dispatchers.IO) { smbDb.getIndexedFolders() }
-                _uiState.update { it.copy(indexedFolders = updatedFolders) }
-            } else {
-                SmbLibraryScraper.backfillMissingMetadata(
-                    db = smbDb,
-                    onProgress = { prog -> _uiState.update { it.copy(scrapeProgress = prog) } }
-                )
+                refreshLibrary()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        scrapeProgress = SmbScrapeProgress(isRunning = false),
+                        loadError = err.message ?: "Unable to rescan SMB folders"
+                    )
+                }
             }
-            refreshLibrary()
         }
     }
 
