@@ -70,11 +70,21 @@ class TvSearchAndExternalUriTest {
         // Even when user prefers ExoPlayer/Auto, RTSP has no Media3 RTSP module and must route to Built-in MPV
         assertEquals(
             ActivePlayerEngine.MPV,
-            PlayerEngineRouter.decideInitialEngine(rtspItem, enginePreference = "exoplayer")
+            PlayerEngineRouter.decideInitialEngine(
+                enginePreference = "exoplayer",
+                isSmb = false,
+                isOffline = false,
+                fileNameOrPath = rtspItem.externalUri
+            ).engine
         )
         assertEquals(
             ActivePlayerEngine.MPV,
-            PlayerEngineRouter.decideInitialEngine(rtspItem, enginePreference = "auto")
+            PlayerEngineRouter.decideInitialEngine(
+                enginePreference = "auto",
+                isSmb = false,
+                isOffline = false,
+                fileNameOrPath = rtspItem.externalUri
+            ).engine
         )
     }
 }

@@ -22,9 +22,9 @@ class ScrobbleManagerTest {
             type = "Movie",
             productionYear = 2024,
             jellyfinItem = JellyfinItem(
-                id = "mov-1",
-                name = "Dune: Part Two",
-                type = "Movie",
+                rawId = "mov-1",
+                rawName = "Dune: Part Two",
+                rawType = "Movie",
                 providerIds = mapOf(
                     "Tmdb" to "693134",
                     "Imdb" to "tt15239678",

@@ -11,6 +11,7 @@ class SyncPlayManagerTest {
     fun buildWebSocketUrlNormalizesHttpAndHttpsToWsAndWss() {
         val httpsSession = ServerSession(
             serverUrl = "https://jellyfin.example.org/",
+            serverName = "Test Server",
             userId = "u1",
             username = "alex",
             accessToken = "tok+1",
