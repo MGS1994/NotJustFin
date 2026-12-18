@@ -50,8 +50,21 @@ data class PlaybackPreferences(
     val preserveEmbeddedAssStyles: Boolean = false,
     val playerEngineMode: String = "auto", // "auto", "exoplayer", "mpv"
     val downloadWifiOnly: Boolean = false,
-    val autoDeleteWatchedDownloads: Boolean = false
+    val autoDeleteWatchedDownloads: Boolean = false,
+    val scrobbleSmbEnabled: Boolean = true,
+    val scrobbleJellyfinEnabled: Boolean = true
 )
+
+data class ScrobbleServiceSession(
+    val clientId: String = "",
+    val clientSecret: String = "",
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val expiresAtMs: Long = 0L,
+    val username: String = ""
+) {
+    val isConnected: Boolean get() = accessToken.isNotBlank() && clientId.isNotBlank()
+}
 
 class SessionManager(context: Context) {
     private val appContext = context.applicationContext
@@ -325,6 +338,45 @@ class SessionManager(context: Context) {
         saveSeriesTrackPreferences(current)
     }
 
+    // --- Encrypted Trakt & Simkl Scrobble Credentials ---
+
+    fun loadTraktSession(): ScrobbleServiceSession = loadScrobbleSession(KEY_TRAKT_SESSION)
+
+    fun saveTraktSession(session: ScrobbleServiceSession) {
+        prefs.edit().putString(KEY_TRAKT_SESSION, gson.toJson(session)).apply()
+    }
+
+    fun clearTraktSession() {
+        val current = loadTraktSession()
+        // Keep configured Client ID/Secret so users can re-pair quickly without retyping keys
+        saveTraktSession(ScrobbleServiceSession(clientId = current.clientId, clientSecret = current.clientSecret))
+    }
+
+    fun loadSimklSession(): ScrobbleServiceSession = loadScrobbleSession(KEY_SIMKL_SESSION)
+
+    fun saveSimklSession(session: ScrobbleServiceSession) {
+        prefs.edit().putString(KEY_SIMKL_SESSION, gson.toJson(session)).apply()
+    }
+
+    fun clearSimklSession() {
+        val current = loadSimklSession()
+        saveSimklSession(ScrobbleServiceSession(clientId = current.clientId))
+    }
+
+    private fun loadScrobbleSession(key: String): ScrobbleServiceSession {
+        val raw = prefs.getString(key, null) ?: return ScrobbleServiceSession()
+        return runCatching {
+            val loaded = gson.fromJson(raw, ScrobbleServiceSession::class.java) ?: ScrobbleServiceSession()
+            loaded.copy(
+                clientId = (loaded.clientId as String?).orEmpty(),
+                clientSecret = (loaded.clientSecret as String?).orEmpty(),
+                accessToken = (loaded.accessToken as String?).orEmpty(),
+                refreshToken = (loaded.refreshToken as String?).orEmpty(),
+                username = (loaded.username as String?).orEmpty()
+            )
+        }.getOrDefault(ScrobbleServiceSession())
+    }
+
     companion object {
         private const val KEY_SOURCE_MODE = "app_source_mode"
         private const val KEY_SERVER_URL = "server_url"
@@ -340,5 +392,7 @@ class SessionManager(context: Context) {
         private const val KEY_ACTIVE_PROFILE_KEY = "active_jellyfin_profile_key"
         private const val KEY_PLAYBACK_PREFS = "playback_preferences_json"
         private const val KEY_SERIES_TRACK_PREFS = "series_track_preferences_json"
+        private const val KEY_TRAKT_SESSION = "trakt_scrobble_session_json"
+        private const val KEY_SIMKL_SESSION = "simkl_scrobble_session_json"
     }
 }

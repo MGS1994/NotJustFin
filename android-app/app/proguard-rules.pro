@@ -27,8 +27,9 @@
 -keep class com.google.gson.reflect.TypeToken { *; }
 -keep class * extends com.google.gson.reflect.TypeToken
 
-# Keep FileProvider & Android TV / Google TV Play Next provider classes
+# Keep FileProvider, TV Voice Search ContentProvider & Android TV / Google TV Play Next provider classes
 -keep class androidx.core.content.FileProvider { *; }
+-keep class com.notjustfin.android.tv.TvSearchContentProvider { *; }
 -keep class androidx.tvprovider.** { *; }
 -dontwarn androidx.tvprovider.**
 

@@ -162,14 +162,32 @@ object PlayerEngineRouter {
                 reason = if (needsToneMapping) "Built-in MPV · GPU HDR→SDR tone-mapping" else "Built-in MPV (Manual)",
                 enableGpuToneMapping = needsToneMapping
             )
-            "exoplayer" -> EngineRoutingDecision(
-                engine = ActivePlayerEngine.EXOPLAYER,
-                reason = "ExoPlayer (Manual)",
-                enableGpuToneMapping = false
-            )
+            "exoplayer" -> {
+                if (fileNameOrPath?.trim()?.startsWith("rtsp://", ignoreCase = true) == true) {
+                    EngineRoutingDecision(
+                        engine = ActivePlayerEngine.MPV,
+                        reason = "RTSP network stream (FFmpeg/MPV)",
+                        enableGpuToneMapping = needsToneMapping
+                    )
+                } else {
+                    EngineRoutingDecision(
+                        engine = ActivePlayerEngine.EXOPLAYER,
+                        reason = "ExoPlayer (Manual)",
+                        enableGpuToneMapping = false
+                    )
+                }
+            }
             else -> {
                 // Smart Auto policy: use ExoPlayer by default for lightweight startup + HDMI passthrough,
                 // and proactively route to embedded MPV when ExoPlayer cannot decode or tone-map properly.
+                if (fileNameOrPath?.trim()?.startsWith("rtsp://", ignoreCase = true) == true) {
+                    return EngineRoutingDecision(
+                        engine = ActivePlayerEngine.MPV,
+                        reason = "RTSP network stream (FFmpeg/MPV)",
+                        enableGpuToneMapping = needsToneMapping
+                    )
+                }
+
                 if (isDolbyVisionProfile5 && !displayCaps.supportsDolbyVision) {
                     return EngineRoutingDecision(
                         engine = ActivePlayerEngine.MPV,
@@ -225,6 +243,78 @@ object PlayerEngineRouter {
                 )
             }
         }
+    }
+
+    enum class ExoRecoveryAction {
+        RETRY_DV_TO_HEVC,
+        RETRY_STEREO_PCM_AND_FFMPEG,
+        FALLBACK_MPV,
+        NONE
+    }
+
+    fun nextExoRecoveryAction(
+        enginePreference: String,
+        errorCode: Int,
+        cause: Throwable? = null,
+        isDolbyVisionStream: Boolean = false,
+        isDolbyVisionProfile5: Boolean = false,
+        alreadyForcedDvToHevc: Boolean = false,
+        alreadyForcedStereoPcm: Boolean = false,
+        alreadyPreferExtensionDecoders: Boolean = false,
+        alreadyTriedMpv: Boolean = false
+    ): ExoRecoveryAction {
+        val isDecoderFailure = errorCode in setOf(
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
+        )
+        val isAudioTrackFailure = errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+            errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+
+        val causeMessages = generateSequence(cause) { it.cause }
+            .take(10)
+            .mapNotNull { "${it.javaClass.simpleName} ${it.message.orEmpty()}" }
+            .joinToString(" ")
+            .lowercase(Locale.US)
+
+        val looksLikeAudioError = isAudioTrackFailure ||
+            causeMessages.contains("audiosink") ||
+            causeMessages.contains("audiotrack") ||
+            causeMessages.contains("audio/") ||
+            causeMessages.contains("dts") ||
+            causeMessages.contains("truehd") ||
+            causeMessages.contains("ac-3") ||
+            causeMessages.contains("ec-3") ||
+            causeMessages.contains("eac3") ||
+            causeMessages.contains("mediacodecaudiorenderer")
+
+        val looksLikeDvVideoError = causeMessages.contains("dolby-vision") ||
+            causeMessages.contains("dvhe") ||
+            causeMessages.contains("dvh1") ||
+            causeMessages.contains("video/dolby") ||
+            causeMessages.contains("mediacodecvideorenderer")
+
+        if (isAudioTrackFailure || (looksLikeAudioError && !looksLikeDvVideoError)) {
+            if (!alreadyForcedStereoPcm || !alreadyPreferExtensionDecoders) {
+                return ExoRecoveryAction.RETRY_STEREO_PCM_AND_FFMPEG
+            }
+        }
+
+        if (isDecoderFailure && isDolbyVisionStream && !isDolbyVisionProfile5 && !alreadyForcedDvToHevc) {
+            return ExoRecoveryAction.RETRY_DV_TO_HEVC
+        }
+
+        if ((isDecoderFailure || isAudioTrackFailure) && (!alreadyForcedStereoPcm || !alreadyPreferExtensionDecoders)) {
+            return ExoRecoveryAction.RETRY_STEREO_PCM_AND_FFMPEG
+        }
+
+        if (shouldAutoFallbackOnExoError(enginePreference, errorCode, alreadyTriedMpv, cause)) {
+            return ExoRecoveryAction.FALLBACK_MPV
+        }
+
+        return ExoRecoveryAction.NONE
     }
 
     fun shouldAutoFallbackOnExoError(

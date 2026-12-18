@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">NotJustFin</string>
+    <string name="search_hint">Search movies &amp; shows in NotJustFin</string>
+    <string name="search_settings_description">Movies &amp; TV shows in Jellyfin and SMB libraries</string>
 </resources>

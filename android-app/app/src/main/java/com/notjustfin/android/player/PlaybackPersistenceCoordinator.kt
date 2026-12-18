@@ -3,8 +3,12 @@ package com.notjustfin.android.player
 import android.content.Context
 import com.notjustfin.android.data.JellyfinClient
 import com.notjustfin.android.data.OfflineDownloadManager
+import com.notjustfin.android.data.PlaybackPreferences
 import com.notjustfin.android.data.PlaybackProgressPayload
+import com.notjustfin.android.data.ScrobbleManager
 import com.notjustfin.android.data.ServerSession
+import com.notjustfin.android.data.SessionManager
+import com.notjustfin.android.data.UnifiedMediaItem
 import com.notjustfin.android.smb.SmbCatalogDatabase
 import com.notjustfin.android.tv.TvWatchNextManager
 import kotlinx.coroutines.CoroutineScope
@@ -20,8 +24,8 @@ import kotlinx.coroutines.launch
  *
  * Uses a dedicated [SupervisorJob] + [Dispatchers.IO] scope that outlives Compose's
  * composition tree so Jellyfin `Sessions/Playing/Stopped` notifications, final resume
- * timestamps (Jellyfin, SMB, Offline), and Android TV Watch Next updates are never
- * cancelled when the user exits the video player.
+ * timestamps (Jellyfin, SMB, Offline), Trakt/Simkl stop scrobbles, and Android TV Watch Next
+ * updates are never cancelled when the user exits the video player.
  */
 object PlaybackPersistenceCoordinator {
 
@@ -34,6 +38,7 @@ object PlaybackPersistenceCoordinator {
         itemId: String,
         isOffline: Boolean,
         isSmb: Boolean,
+        isExternal: Boolean = false,
         isTv: Boolean,
         positionMs: Long,
         durationMs: Long,
@@ -41,8 +46,14 @@ object PlaybackPersistenceCoordinator {
         jellyfinItemId: String?,
         mediaSourceId: String?,
         playSessionId: String?,
-        wasTranscoding: Boolean
+        wasTranscoding: Boolean,
+        scrobbleItem: UnifiedMediaItem? = null,
+        playbackPreferences: PlaybackPreferences? = null
     ) {
+        if (isExternal) {
+            _persistedItemIds.tryEmit(itemId)
+            return
+        }
         val appContext = context.applicationContext
         val safePos = positionMs.coerceAtLeast(0L)
         val safeDur = durationMs.coerceAtLeast(0L)
@@ -82,6 +93,19 @@ object PlaybackPersistenceCoordinator {
                                 )
                             )
                         }
+                    }
+                }
+
+                if (scrobbleItem != null && playbackPreferences != null && safePos > 2000L) {
+                    runCatching {
+                        ScrobbleManager.scrobblePlaybackEvent(
+                            sessionManager = SessionManager(appContext),
+                            prefs = playbackPreferences,
+                            item = scrobbleItem,
+                            action = "stop",
+                            positionMs = safePos,
+                            durationMs = safeDur
+                        )
                     }
                 }
             } finally {

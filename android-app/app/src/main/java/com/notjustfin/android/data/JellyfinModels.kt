@@ -145,6 +145,7 @@ data class JellyfinItem(
     @SerializedName("Chapters") val chapters: List<ChapterInfo>? = null,
     @SerializedName("Trickplay") val trickplay: Map<String, Map<String, TrickplayInfo>>? = null,
     @SerializedName("People") val people: List<PersonInfo>? = null,
+    @SerializedName("ProviderIds") val providerIds: Map<String, String>? = null,
     @SerializedName("UserData") val userData: UserItemData? = null,
     @SerializedName("DateCreated") val dateCreated: String? = null,
     @SerializedName("ChildCount") val childCount: Int? = null
@@ -336,3 +337,52 @@ data class ServerSession(
     val profileKey: String
         get() = "${serverUrl.trimEnd('/').lowercase()}|$userId"
 }
+
+// --- Jellyfin 10.9+ SyncPlay Watch Together Models ---
+
+data class SyncPlayGroupInfo(
+    @SerializedName("GroupId") val groupId: String = "",
+    @SerializedName("GroupName") val groupName: String = "Watch Party",
+    @SerializedName("State") val state: String = "Idle",
+    @SerializedName("Participants") val participants: List<String> = emptyList(),
+    @SerializedName("PlayingItemId") val playingItemId: String? = null,
+    @SerializedName("PlayingItemName") val playingItemName: String? = null,
+    @SerializedName("PositionTicks") val positionTicks: Long = 0L,
+    @SerializedName("LastUpdatedAt") val lastUpdatedAt: String? = null
+)
+
+data class SyncPlayCreateGroupRequest(
+    @SerializedName("GroupName") val groupName: String
+)
+
+data class SyncPlayJoinGroupRequest(
+    @SerializedName("GroupId") val groupId: String
+)
+
+data class SyncPlayPlayRequest(
+    @SerializedName("PlayingQueue") val playingQueue: List<String>,
+    @SerializedName("PlayingItemPosition") val playingItemPosition: Int = 0,
+    @SerializedName("StartPositionTicks") val startPositionTicks: Long = 0L
+)
+
+data class SyncPlaySeekRequest(
+    @SerializedName("PositionTicks") val positionTicks: Long
+)
+
+data class SyncPlayBufferingRequest(
+    @SerializedName("When") val whenIso: String,
+    @SerializedName("PositionTicks") val positionTicks: Long,
+    @SerializedName("IsPlaying") val isPlaying: Boolean,
+    @SerializedName("PlaylistItemId") val playlistItemId: String
+)
+
+data class SyncPlayReadyRequest(
+    @SerializedName("When") val whenIso: String,
+    @SerializedName("PositionTicks") val positionTicks: Long,
+    @SerializedName("IsPlaying") val isPlaying: Boolean,
+    @SerializedName("PlaylistItemId") val playlistItemId: String
+)
+
+data class SyncPlayPingRequest(
+    @SerializedName("Ping") val ping: Long
+)

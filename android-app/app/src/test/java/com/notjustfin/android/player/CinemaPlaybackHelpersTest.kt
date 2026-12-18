@@ -1,5 +1,6 @@
 package com.notjustfin.android.player
 
+import android.media.AudioDeviceInfo
 import androidx.annotation.OptIn
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -7,6 +8,7 @@ import com.notjustfin.android.data.JellyfinItem
 import com.notjustfin.android.data.MediaSourceInfo
 import com.notjustfin.android.data.MediaStreamInfo
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -109,5 +111,73 @@ class CinemaPlaybackHelpersTest {
         assertFalse(HdmiAudioCapabilitiesHelper.isCompressedBitstreamMime(MimeTypes.AUDIO_FLAC))
         assertFalse(HdmiAudioCapabilitiesHelper.isCompressedBitstreamMime(null))
         assertFalse(HdmiAudioCapabilitiesHelper.isCompressedBitstreamMime(""))
+    }
+
+    @Test
+    fun detectsDolbyVisionProfile7AndForcesHevcBaseLayerInAutoMode() {
+        assertTrue(DisplayHdrCapabilitiesHelper.isDolbyVisionProfile7("dvhe.07.06"))
+        assertTrue(DisplayHdrCapabilitiesHelper.isDolbyVisionProfile7("4K HEVC Dolby Vision Profile 7.6"))
+        assertFalse(DisplayHdrCapabilitiesHelper.isDolbyVisionProfile7("dvhe.08.06"))
+
+        val profile7Item = JellyfinItem(
+            rawId = "dv7-remux",
+            rawName = "The Odyssey",
+            mediaSources = listOf(
+                MediaSourceInfo(
+                    rawId = "src-dv7",
+                    rawMediaStreams = listOf(
+                        MediaStreamInfo(
+                            index = 0,
+                            rawType = "Video",
+                            codec = "hevc",
+                            profile = "Main 10",
+                            videoRangeType = "DOVIWithHDR10",
+                            displayTitle = "4K HEVC Dolby Vision Profile 7"
+                        )
+                    )
+                )
+            )
+        )
+        assertTrue(DisplayHdrCapabilitiesHelper.itemHasDolbyVisionProfile7(profile7Item))
+        assertTrue(
+            DisplayHdrCapabilitiesHelper.shouldFallbackDvToHevc(
+                mode = "auto",
+                displaySupportsDv = true,
+                isProfile5 = false,
+                isProfile7 = true
+            )
+        )
+        assertFalse(
+            DisplayHdrCapabilitiesHelper.shouldFallbackDvToHevc(
+                mode = "off",
+                displaySupportsDv = true,
+                isProfile5 = false,
+                isProfile7 = true
+            )
+        )
+    }
+
+    @Test
+    fun stereoPcmDownmixIsUsedForBuiltInTvSpeakersAndPcmMode() {
+        val builtInTvSpeakers = HdmiAudioCapabilitySummary(
+            supportedLabels = emptyList(),
+            supportsPassthrough = false,
+            hasExternalBitstreamSink = false
+        )
+        val externalArcBar = HdmiAudioCapabilitySummary(
+            supportedLabels = listOf("AC3", "DTS-HD"),
+            supportsPassthrough = true,
+            hasExternalBitstreamSink = true
+        )
+
+        assertTrue(HdmiAudioCapabilitiesHelper.shouldUseStereoPcm("auto", builtInTvSpeakers))
+        assertFalse(HdmiAudioCapabilitiesHelper.shouldUseStereoPcm("auto", externalArcBar))
+        assertTrue(HdmiAudioCapabilitiesHelper.shouldUseStereoPcm("auto", externalArcBar, forceStereoPcm = true))
+        assertTrue(HdmiAudioCapabilitiesHelper.shouldUseStereoPcm("pcm", externalArcBar))
+        assertFalse(HdmiAudioCapabilitiesHelper.shouldUseStereoPcm("force", builtInTvSpeakers))
+
+        assertTrue(HdmiAudioCapabilitiesHelper.isExternalBitstreamSinkType(AudioDeviceInfo.TYPE_HDMI_ARC))
+        assertFalse(HdmiAudioCapabilitiesHelper.isExternalBitstreamSinkType(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
+        assertNotNull(HdmiAudioCapabilitiesHelper.buildStereoDownmixProcessor())
     }
 }

@@ -552,3 +552,44 @@ object LocalSubtitleImporter {
         )
     }
 }
+
+/**
+ * Validator and display-name extractor for Play File / Stream URL launcher and ACTION_VIEW intents.
+ * Supports local content/file URIs and HTTP/HTTPS/RTSP network streams; rejects magnet links with a clear error.
+ */
+object ExternalMediaUriHelper {
+
+    private val SUPPORTED_SCHEMES = setOf("content", "file", "http", "https", "rtsp")
+
+    fun schemeOf(rawUri: String?): String {
+        val trimmed = rawUri?.trim().orEmpty()
+        val idx = trimmed.indexOf("://")
+        if (idx > 0) return trimmed.substring(0, idx).lowercase()
+        val colonIdx = trimmed.indexOf(':')
+        return if (colonIdx > 0) trimmed.substring(0, colonIdx).lowercase() else ""
+    }
+
+    fun isMagnetUri(rawUri: String?): Boolean =
+        rawUri?.trim()?.startsWith("magnet:", ignoreCase = true) == true
+
+    fun isRtspUri(rawUri: String?): Boolean =
+        rawUri?.trim()?.startsWith("rtsp://", ignoreCase = true) == true
+
+    fun isSupportedExternalMediaUri(rawUri: String?): Boolean {
+        val trimmed = rawUri?.trim().orEmpty()
+        if (trimmed.isBlank() || isMagnetUri(trimmed)) return false
+        val scheme = schemeOf(trimmed)
+        return scheme in SUPPORTED_SCHEMES
+    }
+
+    fun extractDisplayName(rawUri: String, cursorDisplayName: String? = null): String {
+        val cleanCursor = cursorDisplayName?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanCursor != null) return cleanCursor
+
+        val withoutQuery = rawUri.trim().substringBefore('?').substringBefore('#')
+        val segment = withoutQuery.substringAfterLast('/').substringAfterLast('\\')
+        val decoded = runCatching { java.net.URLDecoder.decode(segment, "UTF-8") }.getOrDefault(segment)
+        return decoded.trim().takeIf { it.isNotBlank() && !it.endsWith(":") } ?: "External Video"
+    }
+}
+

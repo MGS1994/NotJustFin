@@ -22,7 +22,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.SettingsBackupRestore
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -93,6 +96,11 @@ internal fun SourcesAndAccountDialog(
     backupStatusMessage: String? = null,
     onExportBackup: ((includeSmbPasswords: Boolean) -> Unit)? = null,
     onImportBackup: (() -> Unit)? = null,
+    syncPlayGroupName: String? = null,
+    scrobbleSummary: String = "Off (Optional)",
+    onOpenFileOrUrl: (() -> Unit)? = null,
+    onOpenSyncPlay: (() -> Unit)? = null,
+    onOpenScrobbleSettings: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var includeSmbPasswords by remember { mutableStateOf(false) }
@@ -312,6 +320,126 @@ internal fun SourcesAndAccountDialog(
                                     text = "$readyCount ready · ${OfflineDownloadManager.formatBytes(OfflineDownloadManager.totalUsedBytes())}",
                                     color = TextSecondary,
                                     fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (onOpenFileOrUrl != null) {
+                    Surface(
+                        color = CarbonElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bouncyClickable(focusShape = RoundedCornerShape(12.dp), onClick = onOpenFileOrUrl)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Link,
+                                contentDescription = null,
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Open File / Stream URL",
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Play local video files or HTTP / RTSP streams",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (activeSession != null && onOpenSyncPlay != null) {
+                    Surface(
+                        color = CarbonElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (!syncPlayGroupName.isNullOrBlank()) CinemaAmber.copy(alpha = 0.55f) else HairlineBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bouncyClickable(focusShape = RoundedCornerShape(12.dp), onClick = onOpenSyncPlay)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Groups,
+                                contentDescription = null,
+                                tint = if (!syncPlayGroupName.isNullOrBlank()) CinemaAmber else ElectricCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "SyncPlay Watch Together",
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = syncPlayGroupName?.let { "Room active: $it" } ?: "Create or join a Jellyfin watch party",
+                                    color = if (!syncPlayGroupName.isNullOrBlank()) CinemaAmber else TextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (onOpenScrobbleSettings != null) {
+                    Surface(
+                        color = CarbonElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bouncyClickable(focusShape = RoundedCornerShape(12.dp), onClick = onOpenScrobbleSettings)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Sync,
+                                contentDescription = null,
+                                tint = CinemaAmber,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Trakt & Simkl Scrobbling",
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = scrobbleSummary,
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }

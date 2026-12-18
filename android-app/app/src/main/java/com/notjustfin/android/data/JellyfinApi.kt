@@ -74,7 +74,7 @@ interface JellyfinService {
         @Query("SortOrder") sortOrder: String = "Descending",
         @Query("SearchTerm") searchTerm: String? = null,
         @Query("Limit") limit: Int = 120,
-        @Query("Fields") fields: String = "Overview,Genres,MediaSources,Chapters,People,Taglines,DateCreated"
+        @Query("Fields") fields: String = "Overview,Genres,MediaSources,Chapters,People,Taglines,DateCreated,ProviderIds"
     ): ItemsResponse
 
     @GET("Users/{userId}/Items")
@@ -111,7 +111,7 @@ interface JellyfinService {
         @Header("Authorization") authHeader: String,
         @Path("userId") userId: String,
         @Path("itemId") itemId: String,
-        @Query("Fields") fields: String = "Overview,Genres,MediaSources,Chapters,People,Taglines,Trickplay"
+        @Query("Fields") fields: String = "Overview,Genres,MediaSources,Chapters,People,Taglines,Trickplay,ProviderIds"
     ): JellyfinItem
 
     @GET("Shows/{seriesId}/Seasons")
@@ -128,7 +128,7 @@ interface JellyfinService {
         @Path("seriesId") seriesId: String,
         @Query("UserId") userId: String,
         @Query("SeasonId") seasonId: String? = null,
-        @Query("Fields") fields: String = "Overview,MediaSources,Chapters,Genres,ImageTags"
+        @Query("Fields") fields: String = "Overview,MediaSources,Chapters,Genres,ImageTags,ProviderIds"
     ): ItemsResponse
 
     @POST("Users/{userId}/FavoriteItems/{itemId}")
@@ -207,6 +207,70 @@ interface JellyfinService {
         @Query("Limit") limit: Int = 30,
         @Query("Fields") fields: String = "Overview,Genres,MediaSources,ImageTags"
     ): ItemsResponse
+
+    // --- Jellyfin 10.9+ SyncPlay Watch Together ---
+
+    @GET("SyncPlay/List")
+    suspend fun getSyncPlayGroups(
+        @Header("Authorization") authHeader: String
+    ): List<SyncPlayGroupInfo>
+
+    @POST("SyncPlay/New")
+    suspend fun createSyncPlayGroup(
+        @Header("Authorization") authHeader: String,
+        @Body body: SyncPlayCreateGroupRequest
+    )
+
+    @POST("SyncPlay/Join")
+    suspend fun joinSyncPlayGroup(
+        @Header("Authorization") authHeader: String,
+        @Body body: SyncPlayJoinGroupRequest
+    )
+
+    @POST("SyncPlay/Leave")
+    suspend fun leaveSyncPlayGroup(
+        @Header("Authorization") authHeader: String
+    )
+
+    @POST("SyncPlay/SetNewQueue")
+    suspend fun setSyncPlayQueue(
+        @Header("Authorization") authHeader: String,
+        @Body body: SyncPlayPlayRequest
+    )
+
+    @POST("SyncPlay/Pause")
+    suspend fun pauseSyncPlay(
+        @Header("Authorization") authHeader: String
+    )
+
+    @POST("SyncPlay/Unpause")
+    suspend fun unpauseSyncPlay(
+        @Header("Authorization") authHeader: String
+    )
+
+    @POST("SyncPlay/Seek")
+    suspend fun seekSyncPlay(
+        @Header("Authorization") authHeader: String,
+        @Body body: SyncPlaySeekRequest
+    )
+
+    @POST("SyncPlay/Buffering")
+    suspend fun reportSyncPlayBuffering(
+        @Header("Authorization") authHeader: String,
+        @Body body: SyncPlayBufferingRequest
+    )
+
+    @POST("SyncPlay/Ready")
+    suspend fun reportSyncPlayReady(
+        @Header("Authorization") authHeader: String,
+        @Body body: SyncPlayReadyRequest
+    )
+
+    @POST("SyncPlay/Ping")
+    suspend fun pingSyncPlay(
+        @Header("Authorization") authHeader: String,
+        @Body body: SyncPlayPingRequest
+    )
 }
 
 data class ResolvedJellyfinStream(

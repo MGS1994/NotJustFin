@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
@@ -46,8 +47,11 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,6 +74,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -301,7 +306,7 @@ internal fun HomeScreen(
 ) {
     val isTv = LocalIsTv.current
     val horizontalPad = if (isTv) 34.dp else 20.dp
-    val posterWidth = if (isTv) 152.dp else 132.dp
+    val posterWidth = if (isTv) 132.dp else 132.dp
     var continueWatchingActionItem by remember { mutableStateOf<UnifiedMediaItem?>(null) }
     val featured = remember(libraryItems) { libraryItems.take(5) }
     val recentlyAdded = remember(libraryItems) {
@@ -412,7 +417,7 @@ internal fun HomeScreen(
                 .fillMaxSize()
                 .background(ObsidianBg)
         ) {
-            // Layer 1: Full-bleed crossfading cinema backdrop covering top 62% of the TV viewport
+            // Layer 1: Full-bleed crossfading cinema backdrop cleanly blending into solid ObsidianBg
             if (spotlight != null) {
                 Crossfade(
                     targetState = spotlight.backdropUrl.ifBlank { spotlight.posterUrl },
@@ -420,7 +425,7 @@ internal fun HomeScreen(
                     label = "tvHomeSpotlightBackdrop",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(380.dp)
+                        .height(268.dp)
                 ) { artworkUrl ->
                     Box(modifier = Modifier.fillMaxSize()) {
                         CinemaArtwork(
@@ -443,7 +448,7 @@ internal fun HomeScreen(
                                     )
                                 )
                         )
-                        // Bottom-to-top scrim melting seamlessly into the poster rows
+                        // Bottom-to-top scrim ending solidly before lower shelf rows
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -451,8 +456,8 @@ internal fun HomeScreen(
                                     Brush.verticalGradient(
                                         colorStops = arrayOf(
                                             0.0f to ObsidianBg.copy(alpha = 0.25f),
-                                            0.55f to Color.Transparent,
-                                            0.84f to ObsidianBg.copy(alpha = 0.85f),
+                                            0.45f to Color.Transparent,
+                                            0.78f to ObsidianBg.copy(alpha = 0.88f),
                                             1.0f to ObsidianBg
                                         )
                                     )
@@ -462,14 +467,23 @@ internal fun HomeScreen(
                 }
             }
 
-            // Layer 2: Fixed Spotlight Stage + Scrollable Horizontal Media Shelves
+            // Layer 2: Compact Spotlight Stage + Clipped Scrollable Horizontal Media Shelves
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top Spotlight Details Stage (non-focusable display canvas so D-pad glides cleanly through shelves)
+                // Top Spotlight Details Stage (sized so full poster shelves + metadata fit cleanly on 1080p TVs)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(236.dp)
-                        .padding(start = horizontalPad, end = 44.dp, top = 22.dp, bottom = 6.dp),
+                        .height(184.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Transparent,
+                                    0.80f to Color.Transparent,
+                                    1.0f to ObsidianBg.copy(alpha = 0.85f)
+                                )
+                            )
+                        )
+                        .padding(start = horizontalPad, end = 44.dp, top = 12.dp, bottom = 6.dp),
                     contentAlignment = Alignment.BottomStart
                 ) {
                     if (spotlight != null) {
@@ -520,11 +534,11 @@ internal fun HomeScreen(
                                 }
                             }
 
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(6.dp))
 
                             Text(
                                 text = spotlight.seriesName?.takeIf { spotlight.type == "Episode" } ?: spotlight.name,
-                                style = MaterialTheme.typography.headlineLarge,
+                                style = MaterialTheme.typography.headlineMedium,
                                 color = TextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -544,11 +558,11 @@ internal fun HomeScreen(
                                 Text(
                                     text = metaLine,
                                     color = ElectricCyan.copy(alpha = 0.9f),
-                                    fontSize = 13.sp,
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 4.dp)
+                                    modifier = Modifier.padding(top = 3.dp)
                                 )
                             }
 
@@ -556,24 +570,28 @@ internal fun HomeScreen(
                                 Text(
                                     text = spotlight.overview,
                                     color = TextPrimary.copy(alpha = 0.82f),
-                                    fontSize = 13.sp,
-                                    lineHeight = 18.sp,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 16.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 6.dp)
+                                    modifier = Modifier.padding(top = 4.dp)
                                 )
                             }
                         }
                     }
                 }
 
-                // Bottom Scrollable Shelves
-                LazyColumn(
+                // Bottom Scrollable Shelves (clipped with soft top-edge fade so scrolled upper captions never bleed into hero)
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 44.dp)
+                        .fillMaxWidth()
+                        .clipToBounds()
                 ) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 36.dp)
+                    ) {
                     if (hasBothSources) {
                         item {
                             SourceFilterBar(
@@ -614,7 +632,7 @@ internal fun HomeScreen(
 
                     if (resumeItems.isNotEmpty()) {
                         item {
-                            SectionTitle("Continue Watching", topPad = 8.dp)
+                            SectionTitle("Continue Watching", topPad = if (hasBothSources) 10.dp else 4.dp)
                             LandscapeRow(
                                 items = resumeItems,
                                 onClick = onPlay,
@@ -631,7 +649,7 @@ internal fun HomeScreen(
 
                     if (nextUpItems.isNotEmpty()) {
                         item {
-                            SectionTitle("Next Up", topPad = if (firstShelfKey == "nextup") 8.dp else 20.dp)
+                            SectionTitle("Next Up", topPad = if (firstShelfKey == "nextup") 4.dp else 14.dp)
                             LandscapeRow(
                                 items = nextUpItems,
                                 onClick = onPlay,
@@ -647,10 +665,10 @@ internal fun HomeScreen(
 
                     if (recentlyAdded.isNotEmpty()) {
                         item {
-                            SectionTitle("Recently Added", topPad = if (firstShelfKey == "recent") 8.dp else 20.dp)
+                            SectionTitle("Recently Added", topPad = if (firstShelfKey == "recent") 4.dp else 14.dp)
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(18.dp)
+                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 itemsIndexed(recentlyAdded, key = { _, it -> "recent-${it.id}" }) { idx, item ->
                                     ModernPosterCard(
@@ -680,16 +698,16 @@ internal fun HomeScreen(
 
                     if (collections.isNotEmpty()) {
                         item {
-                            SectionTitle("Collections & Box Sets", topPad = if (firstShelfKey == "collections") 8.dp else 20.dp)
+                            SectionTitle("Collections & Box Sets", topPad = if (firstShelfKey == "collections") 4.dp else 14.dp)
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(18.dp)
+                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 itemsIndexed(collections, key = { _, it -> "col-${it.id}" }) { idx, col ->
                                     CollectionShelfCard(
                                         collection = col,
                                         modifier = Modifier
-                                            .width(270.dp)
+                                            .width(248.dp)
                                             .then(
                                                 if (idx == 0 && firstShelfKey == "collections") {
                                                     Modifier.focusRequester(fallbackContentFocus)
@@ -713,10 +731,10 @@ internal fun HomeScreen(
 
                     if (movies.isNotEmpty()) {
                         item {
-                            SectionTitle("Movies", topPad = if (firstShelfKey == "movies") 8.dp else 20.dp)
+                            SectionTitle("Movies", topPad = if (firstShelfKey == "movies") 4.dp else 14.dp)
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(18.dp)
+                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 itemsIndexed(movies, key = { _, it -> "mov-${it.id}" }) { idx, item ->
                                     ModernPosterCard(
@@ -746,10 +764,10 @@ internal fun HomeScreen(
 
                     if (series.isNotEmpty()) {
                         item {
-                            SectionTitle("Series", topPad = if (firstShelfKey == "series") 8.dp else 20.dp)
+                            SectionTitle("Series", topPad = if (firstShelfKey == "series") 4.dp else 14.dp)
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(18.dp)
+                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 itemsIndexed(series, key = { _, it -> "ser-${it.id}" }) { idx, item ->
                                     ModernPosterCard(
@@ -779,10 +797,10 @@ internal fun HomeScreen(
 
                     if (favorites.isNotEmpty() && hasSmb) {
                         item {
-                            SectionTitle("My List", topPad = if (firstShelfKey == "favorites") 8.dp else 20.dp)
+                            SectionTitle("My List", topPad = if (firstShelfKey == "favorites") 4.dp else 14.dp)
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(18.dp)
+                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 itemsIndexed(favorites, key = { _, it -> "fav-${it.id}" }) { idx, item ->
                                     ModernPosterCard(
@@ -809,6 +827,19 @@ internal fun HomeScreen(
                             }
                         }
                     }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(14.dp)
+                            .align(Alignment.TopCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(ObsidianBg, ObsidianBg.copy(alpha = 0.6f), Color.Transparent)
+                                )
+                            )
+                    )
                 }
             }
         }
@@ -1311,6 +1342,7 @@ internal fun BrowseScreen(
     val horizontalPad = if (isTv) 34.dp else 20.dp
     var selectedGenre by remember(tab) { mutableStateOf("All") }
     var sortOption by remember(tab) { mutableStateOf(LibrarySortOption.NEWEST) }
+    var sortMenuExpanded by remember(tab) { mutableStateOf(false) }
     var quickFilter by remember(tab) { mutableStateOf(LibraryQuickFilter.ALL) }
 
     val baseItems = remember(tab, libraryItems) {
@@ -1332,9 +1364,8 @@ internal fun BrowseScreen(
             val queryOk = searchQuery.isBlank() ||
                 item.name.contains(searchQuery, ignoreCase = true) ||
                 item.genres.any { it.contains(searchQuery, ignoreCase = true) }
-            val unwatchedOk = sortOption != LibrarySortOption.UNWATCHED || !item.isPlayed
             val quickOk = LibraryFilterEngine.matchesQuickFilter(item, quickFilter, downloadedIds)
-            genreOk && queryOk && unwatchedOk && quickOk
+            genreOk && queryOk && quickOk
         }
         if (tab == NavTab.Movies || tab == NavTab.Series) {
             when (sortOption) {
@@ -1342,7 +1373,6 @@ internal fun BrowseScreen(
                 LibrarySortOption.TITLE_AZ -> matched.sortedBy { it.name.lowercase() }
                 LibrarySortOption.YEAR_DESC -> matched.sortedByDescending { it.productionYear ?: 0 }
                 LibrarySortOption.RATING_DESC -> matched.sortedByDescending { it.communityRating ?: 0f }
-                LibrarySortOption.UNWATCHED -> matched.sortedByDescending { it.dateAddedMs }
             }
         } else {
             matched
@@ -1357,6 +1387,7 @@ internal fun BrowseScreen(
     val searchFieldFocus = if (hasSearchField) entryFocus else remember { FocusRequester() }
     val firstGridFocus = if (!hasSearchField && filtered.isNotEmpty()) entryFocus else remember { FocusRequester() }
     val firstSortFocus = if (!hasSearchField && filtered.isEmpty() && hasSortRow) entryFocus else remember { FocusRequester() }
+    val firstQuickFilterFocus = remember { FocusRequester() }
     val firstGenreFocus = remember { FocusRequester() }
 
     LaunchedEffect(isTv, tab) {
@@ -1374,7 +1405,7 @@ internal fun BrowseScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = horizontalPad, vertical = if (isTv) 18.dp else 12.dp),
+                .padding(horizontal = horizontalPad, vertical = if (isTv) 12.dp else 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1509,89 +1540,142 @@ internal fun BrowseScreen(
         }
 
         if (hasSortRow) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(bottom = 6.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = horizontalPad, end = horizontalPad, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(LibrarySortOption.entries) { idx, opt ->
-                    val active = sortOption == opt
-                    val chipShape = RoundedCornerShape(12.dp)
-                    Box(
+                Box {
+                    val sortShape = RoundedCornerShape(12.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
-                            .then(if (idx == 0) Modifier.focusRequester(firstSortFocus) else Modifier)
+                            .focusRequester(firstSortFocus)
                             .focusProperties {
-                                if (idx == 0 && railFocusRequester != null) left = railFocusRequester
+                                if (railFocusRequester != null) left = railFocusRequester
+                                right = firstQuickFilterFocus
                                 if (hasGenreRow) down = firstGenreFocus
                                 else if (filtered.isNotEmpty()) down = firstGridFocus
                             }
                             .bouncyClickable(
                                 scaleDown = 0.95f,
-                                focusShape = chipShape,
-                                focusScale = 1.05f
-                            ) { sortOption = opt }
-                            .clip(chipShape)
-                            .background(if (active) ExpressiveIndigoContainer else CarbonSurface)
+                                focusShape = sortShape,
+                                focusScale = 1.04f
+                            ) { sortMenuExpanded = true }
+                            .clip(sortShape)
+                            .background(ExpressiveIndigoContainer)
                             .border(
-                                width = if (active) 1.5.dp else 1.dp,
-                                color = if (active) ElectricCyan.copy(alpha = 0.7f) else HairlineBorder,
-                                shape = chipShape
+                                width = 1.5.dp,
+                                color = ElectricCyan.copy(alpha = 0.72f),
+                                shape = sortShape
                             )
-                            .padding(horizontal = 13.dp, vertical = 7.dp)
+                            .padding(horizontal = 11.dp, vertical = 7.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Default.SwapVert,
+                            contentDescription = "Sort order",
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(15.dp)
+                        )
                         Text(
-                            text = opt.label,
-                            color = if (active) ElectricCyan else TextSecondary,
+                            text = sortOption.label,
+                            color = ElectricCyan,
                             fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold
+                            fontWeight = FontWeight.Bold
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = null,
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
-                }
-            }
-        }
 
-        if (hasSortRow) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(bottom = 4.dp)
-            ) {
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false },
+                        containerColor = CarbonElevated
+                    ) {
+                        LibrarySortOption.entries.forEach { opt ->
+                            val selected = sortOption == opt
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = opt.label,
+                                        color = if (selected) ElectricCyan else TextPrimary,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                trailingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = ElectricCyan,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    sortOption = opt
+                                    sortMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(20.dp)
+                        .background(HairlineBorder)
+                )
+
                 val quickOptions = if (isTv) {
                     listOf(LibraryQuickFilter.ALL, LibraryQuickFilter.UHD_HDR, LibraryQuickFilter.UNWATCHED)
                 } else {
                     LibraryQuickFilter.entries
                 }
-                itemsIndexed(quickOptions) { idx, qf ->
-                    val active = quickFilter == qf
-                    val chipShape = RoundedCornerShape(12.dp)
-                    Box(
-                        modifier = Modifier
-                            .focusProperties {
-                                if (idx == 0 && railFocusRequester != null) left = railFocusRequester
-                                up = firstSortFocus
-                                if (hasGenreRow) down = firstGenreFocus
-                                else if (filtered.isNotEmpty()) down = firstGridFocus
-                            }
-                            .bouncyClickable(
-                                scaleDown = 0.95f,
-                                focusShape = chipShape,
-                                focusScale = 1.05f
-                            ) { quickFilter = qf }
-                            .clip(chipShape)
-                            .background(if (active) CinemaAmber.copy(alpha = 0.2f) else CarbonSurface)
-                            .border(
-                                width = if (active) 1.5.dp else 1.dp,
-                                color = if (active) CinemaAmber.copy(alpha = 0.78f) else HairlineBorder,
-                                shape = chipShape
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(quickOptions) { idx, qf ->
+                        val active = quickFilter == qf
+                        val chipShape = RoundedCornerShape(12.dp)
+                        Box(
+                            modifier = Modifier
+                                .then(if (idx == 0) Modifier.focusRequester(firstQuickFilterFocus) else Modifier)
+                                .focusProperties {
+                                    if (idx == 0) left = firstSortFocus
+                                    if (hasGenreRow) down = firstGenreFocus
+                                    else if (filtered.isNotEmpty()) down = firstGridFocus
+                                }
+                                .bouncyClickable(
+                                    scaleDown = 0.95f,
+                                    focusShape = chipShape,
+                                    focusScale = 1.04f
+                                ) { quickFilter = qf }
+                                .clip(chipShape)
+                                .background(if (active) CinemaAmber.copy(alpha = 0.2f) else CarbonSurface)
+                                .border(
+                                    width = if (active) 1.5.dp else 1.dp,
+                                    color = if (active) CinemaAmber.copy(alpha = 0.78f) else HairlineBorder,
+                                    shape = chipShape
+                                )
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = qf.label,
+                                color = if (active) CinemaAmber else TextSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold
                             )
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = qf.label,
-                            color = if (active) CinemaAmber else TextSecondary,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold
-                        )
+                        }
                     }
                 }
             }
@@ -1599,9 +1683,9 @@ internal fun BrowseScreen(
 
         if (hasGenreRow) {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(bottom = 8.dp)
+                modifier = Modifier.padding(bottom = 6.dp)
             ) {
                 itemsIndexed(genres) { idx, genre ->
                     val active = selectedGenre == genre
@@ -1627,7 +1711,7 @@ internal fun BrowseScreen(
                                 color = if (active) ElectricCyan.copy(alpha = 0.7f) else HairlineBorder,
                                 shape = chipShape
                             )
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .padding(horizontal = 13.dp, vertical = 7.dp)
                     ) {
                         Text(
                             text = genre,
@@ -1671,15 +1755,15 @@ internal fun BrowseScreen(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = if (isTv) 152.dp else 112.dp),
+                    columns = GridCells.Adaptive(minSize = if (isTv) 136.dp else 112.dp),
                     contentPadding = PaddingValues(
                         start = horizontalPad,
                         end = horizontalPad,
-                        top = 8.dp,
-                        bottom = if (isTv) 42.dp else 112.dp
+                        top = 6.dp,
+                        bottom = if (isTv) 34.dp else 112.dp
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 18.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else 18.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     itemsIndexed(filtered, key = { _, it -> it.id }) { idx, item ->
@@ -1688,8 +1772,20 @@ internal fun BrowseScreen(
                             modifier = Modifier
                                 .then(if (idx == 0) Modifier.focusRequester(firstGridFocus) else Modifier)
                                 .then(
-                                    if (idx == 0 && railFocusRequester != null) {
-                                        Modifier.focusProperties { left = railFocusRequester }
+                                    if (idx == 0 || (isTv && idx < 5)) {
+                                        Modifier.focusProperties {
+                                            if (idx == 0 && railFocusRequester != null) {
+                                                left = railFocusRequester
+                                            }
+                                            if (isTv && idx < 5) {
+                                                up = when {
+                                                    hasGenreRow -> firstGenreFocus
+                                                    hasSortRow -> firstSortFocus
+                                                    hasSearchField -> searchFieldFocus
+                                                    else -> FocusRequester.Default
+                                                }
+                                            }
+                                        }
                                     } else Modifier
                                 ),
                             onClick = { onSelect(item) }
@@ -1743,14 +1839,14 @@ internal fun LandscapeRow(
 ) {
     val isTv = LocalIsTv.current
     LazyRow(
-        contentPadding = PaddingValues(horizontal = if (isTv) 34.dp else 20.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(if (isTv) 18.dp else 14.dp)
+        contentPadding = PaddingValues(horizontal = if (isTv) 34.dp else 20.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 14.dp)
     ) {
         itemsIndexed(items, key = { _, it -> it.id }) { idx, item ->
             val cardShape = RoundedCornerShape(16.dp)
             Column(
                 modifier = Modifier
-                    .width(if (isTv) 276.dp else 244.dp)
+                    .width(if (isTv) 242.dp else 244.dp)
                     .then(
                         if (idx == 0 && firstItemFocusRequester != null) {
                             Modifier.focusRequester(firstItemFocusRequester)
@@ -1974,9 +2070,15 @@ internal fun SectionTitle(
     val horizontalPad = if (isTv) 34.dp else 20.dp
     Text(
         text = title,
-        style = MaterialTheme.typography.titleLarge,
+        style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.Bold,
         color = TextPrimary,
-        modifier = Modifier.padding(start = horizontalPad, end = horizontalPad, top = topPad, bottom = 10.dp)
+        modifier = Modifier.padding(
+            start = horizontalPad,
+            end = horizontalPad,
+            top = topPad,
+            bottom = if (isTv) 6.dp else 10.dp
+        )
     )
 }
 
@@ -2130,7 +2232,7 @@ internal fun ModernPosterCard(
             fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp)
+            modifier = Modifier.padding(start = 2.dp, end = 2.dp, bottom = 2.dp)
         )
     }
 }

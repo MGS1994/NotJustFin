@@ -1,6 +1,7 @@
 package com.notjustfin.android.ui
 
 import android.content.ActivityNotFoundException
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,7 +25,10 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -56,7 +60,10 @@ import com.notjustfin.android.data.UnifiedMediaItem
 import com.notjustfin.android.smb.OfflineDownloadRecord
 import com.notjustfin.android.tv.LocalIsTv
 import com.notjustfin.android.ui.theme.CinemaAmber
+import com.notjustfin.android.ui.theme.CarbonSurface
 import com.notjustfin.android.ui.theme.ObsidianBg
+import com.notjustfin.android.ui.theme.TextPrimary
+import com.notjustfin.android.ui.theme.TextSecondary
 import com.notjustfin.android.viewmodel.ActivePlayback
 import com.notjustfin.android.viewmodel.NavTab
 import com.notjustfin.android.viewmodel.NotJustFinViewModel
@@ -77,6 +84,14 @@ private sealed interface AppRoute {
 fun NotJustFinApp(
     deepLinkPlayItemId: String? = null,
     onConsumeDeepLink: () -> Unit = {},
+    deepLinkDetailItemId: String? = null,
+    onConsumeDetailDeepLink: () -> Unit = {},
+    incomingSearchQuery: String? = null,
+    onConsumeIncomingSearchQuery: () -> Unit = {},
+    externalMediaUri: String? = null,
+    externalMediaTitle: String? = null,
+    externalMediaError: String? = null,
+    onConsumeExternalMedia: () -> Unit = {},
     openDownloadsRequested: Boolean = false,
     onConsumeOpenDownloads: () -> Unit = {},
     openCastRemoteRequested: Boolean = false,
@@ -89,9 +104,13 @@ fun NotJustFinApp(
     val state by vm.uiState.collectAsState()
     val offlineDownloads by vm.offlineDownloads.collectAsState()
     val castState by NotJustFinCastManager.state.collectAsState()
+    val syncPlayState by vm.syncPlayState.collectAsState()
 
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showPreferencesDialog by remember { mutableStateOf(false) }
+    var showSyncPlayDialog by remember { mutableStateOf(false) }
+    var showOpenUrlDialog by remember { mutableStateOf(false) }
+    var showScrobbleDialog by remember { mutableStateOf(false) }
     var showCastPicker by remember { mutableStateOf(false) }
     var showCastRemote by remember { mutableStateOf(false) }
     var pendingCastTitle by remember { mutableStateOf<String?>(null) }
@@ -99,6 +118,24 @@ fun NotJustFinApp(
     var pendingExportIncludePasswords by remember { mutableStateOf(false) }
     var backupStatusMessage by remember { mutableStateOf<String?>(null) }
     val appScope = rememberCoroutineScope()
+
+    val openLocalVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        var displayName: String? = null
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) displayName = cursor.getString(idx)
+                }
+            }
+        }
+        if (vm.launchExternalMedia(uri.toString(), displayName)) {
+            showOpenUrlDialog = false
+        }
+    }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -203,6 +240,35 @@ fun NotJustFinApp(
         vm.resolveDeepLink(targetId, onConsumeDeepLink)
     }
 
+    // Resolve incoming Google TV Voice Search suggestion deep links (notjustfin://detail?id=...)
+    LaunchedEffect(
+        deepLinkDetailItemId,
+        state.sourceMode,
+        state.session,
+        state.libraryItems,
+        state.loading
+    ) {
+        val targetId = deepLinkDetailItemId ?: return@LaunchedEffect
+        vm.resolveDetailDeepLink(targetId, onConsumeDetailDeepLink)
+    }
+
+    // Route Google TV / Android TV voice search queries into NotJustFin Search tab
+    LaunchedEffect(incomingSearchQuery, state.sourceMode) {
+        val q = incomingSearchQuery ?: return@LaunchedEffect
+        vm.applyVoiceSearchQuery(q, onConsumeIncomingSearchQuery)
+    }
+
+    // Handle external video file / HTTP / RTSP stream intents
+    LaunchedEffect(externalMediaUri, externalMediaError) {
+        if (!externalMediaError.isNullOrBlank()) {
+            vm.showExternalError(externalMediaError)
+            onConsumeExternalMedia()
+        } else if (!externalMediaUri.isNullOrBlank()) {
+            vm.launchExternalMedia(externalMediaUri, externalMediaTitle)
+            onConsumeExternalMedia()
+        }
+    }
+
     if (state.isInitializing) {
         Box(
             modifier = Modifier
@@ -219,8 +285,8 @@ fun NotJustFinApp(
     val activeSession = state.session
 
     val currentRoute: AppRoute = when {
-        activeMode == null -> AppRoute.Onboarding
         state.activePlayback != null -> AppRoute.Player(activeSession, state.activePlayback!!)
+        activeMode == null -> AppRoute.Onboarding
         state.addingNewAccount -> AppRoute.ConnectJellyfin(activeMode)
         state.showDownloadsScreen -> AppRoute.Downloads
         state.selectedItem != null -> AppRoute.Detail(activeMode, activeSession, state.selectedItem!!)
@@ -353,6 +419,7 @@ fun NotJustFinApp(
                 initialItem = route.playback.item,
                 nextEpisode = route.playback.nextEpisode,
                 startFromBeginning = route.playback.startFromBeginning,
+                startPositionMsOverride = route.playback.startPositionMsOverride,
                 playbackPreferences = state.playbackPreferences,
                 onUpdatePreferences = vm::updatePlaybackPreferences,
                 onPlayNext = vm::playNextEpisode,
@@ -361,6 +428,8 @@ fun NotJustFinApp(
                 isCastAvailable = !isTv && castState.isCastAvailable,
                 isCastConnected = castState.connectionState == CastConnectionState.CONNECTED,
                 onCastCurrentPlayback = { item, posMs -> castMediaItem(item, posMs) },
+                syncPlayState = syncPlayState,
+                onOpenSyncPlayDialog = { showSyncPlayDialog = true },
                 onGetSeriesTrackMemory = vm::getSeriesTrackMemory,
                 onSaveSeriesTrackMemory = vm::saveSeriesTrackMemory,
                 onBack = vm::exitPlayback
@@ -443,6 +512,11 @@ fun NotJustFinApp(
                         castState = castState,
                         onOpenCastPicker = ::openCastPickerOrRemote,
                         onCastItem = { target -> castMediaItem(target) },
+                        canUseSyncPlay = route.session != null && route.item.origin == MediaOrigin.JELLYFIN,
+                        syncPlayGroupName = syncPlayState.activeGroup?.groupName,
+                        onWatchTogether = { target ->
+                            vm.startSyncPlayOnItem(target, startPositionMs = 0L)
+                        },
                         onMetadataUpdated = { vm.onSmbMetadataUpdated(route.item) }
                     )
                     if (!isTv) {
@@ -724,6 +798,23 @@ fun NotJustFinApp(
                     backupStatusMessage = "No file manager or document picker is available on this device."
                 }
             },
+            syncPlayGroupName = syncPlayState.activeGroup?.groupName,
+            scrobbleSummary = buildList {
+                if (state.traktSession.isConnected) add("Trakt")
+                if (state.simklSession.isConnected) add("Simkl")
+            }.joinToString(" + ").ifBlank { "Off (Optional)" },
+            onOpenFileOrUrl = {
+                showSettingsDialog = false
+                showOpenUrlDialog = true
+            },
+            onOpenSyncPlay = {
+                showSettingsDialog = false
+                showSyncPlayDialog = true
+            },
+            onOpenScrobbleSettings = {
+                showSettingsDialog = false
+                showScrobbleDialog = true
+            },
             onDismiss = {
                 backupStatusMessage = null
                 showSettingsDialog = false
@@ -736,6 +827,70 @@ fun NotJustFinApp(
             prefs = state.playbackPreferences,
             onUpdate = vm::updatePlaybackPreferences,
             onDismiss = { showPreferencesDialog = false }
+        )
+    }
+
+    if (showSyncPlayDialog && activeSession != null) {
+        SyncPlayDialog(
+            syncPlayState = syncPlayState,
+            defaultRoomName = "${activeSession.username}'s Watch Party",
+            onRefresh = vm::refreshSyncPlayGroups,
+            onCreateRoom = vm::createSyncPlayRoom,
+            onJoinRoom = vm::joinSyncPlayRoom,
+            onLeaveRoom = vm::leaveSyncPlayRoom,
+            onDismiss = { showSyncPlayDialog = false }
+        )
+    }
+
+    if (showOpenUrlDialog) {
+        OpenFileOrUrlDialog(
+            errorText = state.externalLaunchError,
+            onBrowseLocalFile = {
+                try {
+                    openLocalVideoLauncher.launch(arrayOf("video/*", "*/*"))
+                } catch (_: ActivityNotFoundException) {
+                    vm.showExternalError("No file picker is available on this device.")
+                }
+            },
+            onLaunchUrl = { rawUrl ->
+                if (vm.launchExternalMedia(rawUrl)) {
+                    showOpenUrlDialog = false
+                }
+            },
+            onDismiss = {
+                vm.dismissExternalError()
+                showOpenUrlDialog = false
+            }
+        )
+    }
+
+    if (showScrobbleDialog) {
+        ScrobbleSettingsDialog(
+            traktSession = state.traktSession,
+            simklSession = state.simklSession,
+            pairingState = state.scrobblePairing,
+            prefs = state.playbackPreferences,
+            onUpdatePrefs = vm::updatePlaybackPreferences,
+            onStartTraktPairing = vm::startTraktPairing,
+            onStartSimklPairing = vm::startSimklPairing,
+            onCancelPairing = vm::cancelScrobblePairing,
+            onDisconnectTrakt = vm::disconnectTrakt,
+            onDisconnectSimkl = vm::disconnectSimkl,
+            onDismiss = { showScrobbleDialog = false }
+        )
+    }
+
+    if (!showOpenUrlDialog && !state.externalLaunchError.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = vm::dismissExternalError,
+            containerColor = CarbonSurface,
+            title = { Text("Cannot Open Stream", color = TextPrimary) },
+            text = { Text(state.externalLaunchError!!, color = TextSecondary) },
+            confirmButton = {
+                TextButton(onClick = vm::dismissExternalError) {
+                    Text("OK", color = CinemaAmber)
+                }
+            }
         )
     }
 

@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.media.AudioAttributes as PlatformAudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
@@ -14,6 +15,8 @@ import android.view.Display
 import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioCapabilities
@@ -189,6 +192,15 @@ object DisplayHdrCapabilitiesHelper {
             lower.contains("dvp5")
     }
 
+    fun isDolbyVisionProfile7(codecs: String?): Boolean {
+        if (codecs.isNullOrBlank()) return false
+        val lower = codecs.lowercase()
+        return lower.contains("dvhe.07") ||
+            lower.contains("dvh1.07") ||
+            lower.contains("profile 7") ||
+            lower.contains("dvp7")
+    }
+
     fun itemHasDolbyVisionProfile5(jfItem: JellyfinItem?): Boolean {
         val video = jfItem?.primaryMediaSource?.mediaStreams?.firstOrNull { it.type == "Video" }
             ?: return false
@@ -201,16 +213,29 @@ object DisplayHdrCapabilitiesHelper {
         return isDolbyVisionProfile5(combined)
     }
 
+    fun itemHasDolbyVisionProfile7(jfItem: JellyfinItem?): Boolean {
+        val video = jfItem?.primaryMediaSource?.mediaStreams?.firstOrNull { it.type == "Video" }
+            ?: return false
+        val combined = listOfNotNull(
+            video.codec,
+            video.profile,
+            video.videoRangeType,
+            video.displayTitle
+        ).joinToString(" ")
+        return isDolbyVisionProfile7(combined)
+    }
+
     fun shouldFallbackDvToHevc(
         mode: String,
         displaySupportsDv: Boolean,
-        isProfile5: Boolean
+        isProfile5: Boolean,
+        isProfile7: Boolean = false
     ): Boolean {
         if (isProfile5) return false
         return when (mode.lowercase()) {
             "hdr10" -> true
             "off" -> false
-            else -> !displaySupportsDv // "auto"
+            else -> !displaySupportsDv || isProfile7 // "auto": TV decoders almost always choke on Blu-ray Profile 7 FEL/MEL
         }
     }
 }
@@ -248,7 +273,8 @@ class DolbyVisionFallbackCodecSelector(
 
 data class HdmiAudioCapabilitySummary(
     val supportedLabels: List<String>,
-    val supportsPassthrough: Boolean
+    val supportsPassthrough: Boolean,
+    val hasExternalBitstreamSink: Boolean = supportsPassthrough
 ) {
     fun summaryLine(): String =
         if (supportedLabels.isEmpty()) "Stereo PCM" else supportedLabels.joinToString(" · ")
@@ -256,6 +282,8 @@ data class HdmiAudioCapabilitySummary(
 
 /**
  * Tiered HDMI audio passthrough detector and Media3 DefaultAudioSink factory:
+ * - Inspects active Android audio output routes so internal TV speakers are not fed raw DTS/AC3 bitstreams
+ *   or dropped 7.1 PCM dialogue channels
  * - API 33+: AudioManager.getDirectPlaybackSupport()
  * - API 29-32: AudioTrack.isDirectPlaybackSupported()
  * - API 26-28: Media3 AudioCapabilities.getCapabilities()
@@ -263,8 +291,43 @@ data class HdmiAudioCapabilitySummary(
 @UnstableApi
 object HdmiAudioCapabilitiesHelper {
 
+    fun isExternalBitstreamSinkType(deviceType: Int): Boolean {
+        if (deviceType == AudioDeviceInfo.TYPE_HDMI ||
+            deviceType == AudioDeviceInfo.TYPE_HDMI_ARC ||
+            deviceType == AudioDeviceInfo.TYPE_LINE_DIGITAL
+        ) {
+            return true
+        }
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            deviceType == AudioDeviceInfo.TYPE_HDMI_EARC
+    }
+
+    fun hasExternalBitstreamOutputRoute(context: Context): Boolean {
+        return runCatching {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                ?: return@runCatching false
+            val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            if (outputs.isEmpty()) return@runCatching false
+            outputs.any { isExternalBitstreamSinkType(it.type) }
+        }.getOrDefault(false)
+    }
+
+    fun shouldUseStereoPcm(
+        mode: String,
+        hdmiCaps: HdmiAudioCapabilitySummary,
+        forceStereoPcm: Boolean = false
+    ): Boolean {
+        if (forceStereoPcm) return true
+        return when (mode.lowercase()) {
+            "pcm" -> true
+            "force" -> false
+            else -> !hdmiCaps.hasExternalBitstreamSink || !hdmiCaps.supportsPassthrough
+        }
+    }
+
     fun detectCapabilities(context: Context): HdmiAudioCapabilitySummary {
         val detected = mutableListOf<String>()
+        val hasExternalSink = hasExternalBitstreamOutputRoute(context)
         val platformAttrs = PlatformAudioAttributes.Builder()
             .setUsage(PlatformAudioAttributes.USAGE_MEDIA)
             .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MOVIE)
@@ -315,44 +378,57 @@ object HdmiAudioCapabilitiesHelper {
         }
 
         return HdmiAudioCapabilitySummary(
-            supportedLabels = detected,
-            supportsPassthrough = detected.isNotEmpty()
+            supportedLabels = if (hasExternalSink) detected else emptyList(),
+            supportsPassthrough = hasExternalSink && detected.isNotEmpty(),
+            hasExternalBitstreamSink = hasExternalSink
         )
+    }
+
+    fun buildStereoDownmixProcessor(): ChannelMixingAudioProcessor {
+        return ChannelMixingAudioProcessor().apply {
+            for (inputChannels in intArrayOf(3, 4, 5, 6, 7, 8)) {
+                runCatching {
+                    putChannelMixingMatrix(
+                        ChannelMixingMatrix.createForConstantPower(inputChannels, 2)
+                    )
+                }
+            }
+        }
     }
 
     fun buildAudioSink(
         context: Context,
         mode: String,
         enableFloatOutput: Boolean,
-        enableAudioTrackPlaybackParams: Boolean
+        enableAudioTrackPlaybackParams: Boolean,
+        forceStereoPcm: Boolean = false,
+        hdmiCaps: HdmiAudioCapabilitySummary = detectCapabilities(context)
     ): DefaultAudioSink {
+        val useStereoPcm = shouldUseStereoPcm(mode, hdmiCaps, forceStereoPcm)
         val builder = DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(enableFloatOutput)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
 
-        when (mode.lowercase()) {
-            "pcm" -> {
-                @Suppress("DEPRECATION")
-                builder.setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+        if (useStereoPcm) {
+            @Suppress("DEPRECATION")
+            builder.setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+            builder.setAudioProcessors(arrayOf(buildStereoDownmixProcessor()))
+        } else if (mode.equals("force", ignoreCase = true)) {
+            val encodings = mutableListOf(
+                C.ENCODING_PCM_16BIT,
+                C.ENCODING_AC3,
+                C.ENCODING_E_AC3,
+                C.ENCODING_DTS,
+                C.ENCODING_DTS_HD
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                encodings += C.ENCODING_E_AC3_JOC
+                encodings += C.ENCODING_DOLBY_TRUEHD
             }
-            "force" -> {
-                val encodings = mutableListOf(
-                    C.ENCODING_PCM_16BIT,
-                    C.ENCODING_AC3,
-                    C.ENCODING_E_AC3,
-                    C.ENCODING_DTS,
-                    C.ENCODING_DTS_HD
-                )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    encodings += C.ENCODING_E_AC3_JOC
-                    encodings += C.ENCODING_DOLBY_TRUEHD
-                }
-                @Suppress("DEPRECATION")
-                builder.setAudioCapabilities(AudioCapabilities(encodings.toIntArray(), 8))
-            }
-            // "auto": deliberately leave setAudioCapabilities unset so Media3 1.6.1 keeps its
-            // live AudioCapabilitiesReceiver for dynamic HDMI TV/AVR hot-plugging.
+            @Suppress("DEPRECATION")
+            builder.setAudioCapabilities(AudioCapabilities(encodings.toIntArray(), 8))
         }
+        // Else "auto" with an external HDMI/ARC/eARC/optical sink: preserve Media3's live sink detection
         return builder.build()
     }
 

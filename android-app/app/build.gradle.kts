@@ -27,6 +27,15 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+        val traktCid = ((project.findProperty("traktClientId") as? String) ?: System.getenv("TRAKT_CLIENT_ID")).orEmpty()
+            .replace("\"", "\\\"")
+        val traktSecret = ((project.findProperty("traktClientSecret") as? String) ?: System.getenv("TRAKT_CLIENT_SECRET")).orEmpty()
+            .replace("\"", "\\\"")
+        val simklCid = ((project.findProperty("simklClientId") as? String) ?: System.getenv("SIMKL_CLIENT_ID")).orEmpty()
+            .replace("\"", "\\\"")
+        buildConfigField("String", "TRAKT_CLIENT_ID", "\"$traktCid\"")
+        buildConfigField("String", "TRAKT_CLIENT_SECRET", "\"$traktSecret\"")
+        buildConfigField("String", "SIMKL_CLIENT_ID", "\"$simklCid\"")
         // Keep single universal APK lean (~35-42 MB) for 100% safe upgrades on real Android & Android TV devices
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -171,5 +180,6 @@ dependencies {
     implementation("androidx.mediarouter:mediarouter:1.8.0")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

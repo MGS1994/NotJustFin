@@ -2,11 +2,14 @@ package com.notjustfin.android
 
 import android.Manifest
 import android.app.PictureInPictureParams
+import android.app.SearchManager
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -21,6 +24,7 @@ import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.notjustfin.android.data.ExternalMediaUriHelper
 import com.notjustfin.android.data.JellyfinClient
 import com.notjustfin.android.notifications.NotJustFinNotificationHelper
 import com.notjustfin.android.tv.LocalIsTv
@@ -39,6 +43,21 @@ class MainActivity : ComponentActivity() {
         private set
 
     var pendingDeepLinkItemId by mutableStateOf<String?>(null)
+        private set
+
+    var pendingDeepLinkDetailId by mutableStateOf<String?>(null)
+        private set
+
+    var pendingSearchQuery by mutableStateOf<String?>(null)
+        private set
+
+    var pendingExternalUri by mutableStateOf<String?>(null)
+        private set
+
+    var pendingExternalTitle by mutableStateOf<String?>(null)
+        private set
+
+    var pendingExternalError by mutableStateOf<String?>(null)
         private set
 
     var pendingOpenDownloads by mutableStateOf(false)
@@ -99,6 +118,18 @@ class MainActivity : ComponentActivity() {
                     NotJustFinApp(
                         deepLinkPlayItemId = pendingDeepLinkItemId,
                         onConsumeDeepLink = { pendingDeepLinkItemId = null },
+                        deepLinkDetailItemId = pendingDeepLinkDetailId,
+                        onConsumeDetailDeepLink = { pendingDeepLinkDetailId = null },
+                        incomingSearchQuery = pendingSearchQuery,
+                        onConsumeIncomingSearchQuery = { pendingSearchQuery = null },
+                        externalMediaUri = pendingExternalUri,
+                        externalMediaTitle = pendingExternalTitle,
+                        externalMediaError = pendingExternalError,
+                        onConsumeExternalMedia = {
+                            pendingExternalUri = null
+                            pendingExternalTitle = null
+                            pendingExternalError = null
+                        },
                         openDownloadsRequested = pendingOpenDownloads,
                         onConsumeOpenDownloads = { pendingOpenDownloads = false },
                         openCastRemoteRequested = pendingOpenCastRemote,
@@ -135,15 +166,68 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(NotJustFinNotificationHelper.EXTRA_OPEN_CAST_REMOTE, false)) {
             pendingOpenCastRemote = true
         }
-        val data = intent.data ?: return
-        if (data.scheme.equals("notjustfin", ignoreCase = true) &&
-            data.host.equals("play", ignoreCase = true)
-        ) {
-            val id = data.getQueryParameter("id")?.takeIf { it.isNotBlank() }
-            if (id != null) {
-                pendingDeepLinkItemId = id
+
+        if (intent.action == Intent.ACTION_SEARCH) {
+            val query = intent.getStringExtra(SearchManager.QUERY)?.trim()
+            if (!query.isNullOrBlank()) {
+                pendingSearchQuery = query
             }
         }
+
+        val data = intent.data ?: return
+        val rawUri = data.toString()
+        when {
+            data.scheme.equals("notjustfin", ignoreCase = true) &&
+                data.host.equals("play", ignoreCase = true) -> {
+                val id = data.getQueryParameter("id")?.takeIf { it.isNotBlank() }
+                if (id != null) pendingDeepLinkItemId = id
+            }
+            data.scheme.equals("notjustfin", ignoreCase = true) &&
+                data.host.equals("detail", ignoreCase = true) -> {
+                val id = data.getQueryParameter("id")?.takeIf { it.isNotBlank() }
+                if (id != null) pendingDeepLinkDetailId = id
+            }
+            data.scheme.equals("notjustfin", ignoreCase = true) &&
+                data.host.equals("stream", ignoreCase = true) -> {
+                val targetUrl = data.getQueryParameter("url")?.trim().orEmpty()
+                if (targetUrl.isNotBlank()) {
+                    queueExternalMediaUri(targetUrl, data.getQueryParameter("title"), null)
+                }
+            }
+            intent.action == Intent.ACTION_VIEW -> {
+                val cursorName = resolveContentDisplayName(data)
+                queueExternalMediaUri(rawUri, cursorName, intent.getStringExtra(Intent.EXTRA_TITLE))
+            }
+        }
+    }
+
+    private fun queueExternalMediaUri(rawUri: String, cursorName: String?, titleExtra: String?) {
+        if (ExternalMediaUriHelper.isMagnetUri(rawUri)) {
+            pendingExternalError = "Magnet torrent links require an external torrent streamer; NotJustFin plays local files and HTTP/HTTPS/RTSP streams directly."
+            return
+        }
+        if (!ExternalMediaUriHelper.isSupportedExternalMediaUri(rawUri)) {
+            pendingExternalError = "Unsupported media link scheme: ${ExternalMediaUriHelper.schemeOf(rawUri).ifBlank { "unknown" }}"
+            return
+        }
+        pendingExternalUri = rawUri
+        pendingExternalTitle = ExternalMediaUriHelper.extractDisplayName(
+            rawUri = rawUri,
+            cursorDisplayName = cursorName ?: titleExtra
+        )
+        pendingExternalError = null
+    }
+
+    private fun resolveContentDisplayName(uri: Uri): String? {
+        if (!uri.scheme.equals("content", ignoreCase = true)) return null
+        return runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val col = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (col >= 0) cursor.getString(col)?.takeIf { it.isNotBlank() } else null
+                } else null
+            }
+        }.getOrNull()
     }
 
     fun enterPlayerPipMode(videoWidth: Int = activeVideoWidth, videoHeight: Int = activeVideoHeight) {

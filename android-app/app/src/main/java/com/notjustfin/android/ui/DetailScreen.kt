@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
@@ -121,6 +122,9 @@ internal fun DetailScreen(
     castState: CastUiState = CastUiState(),
     onOpenCastPicker: () -> Unit = {},
     onCastItem: (UnifiedMediaItem) -> Unit = {},
+    canUseSyncPlay: Boolean = false,
+    syncPlayGroupName: String? = null,
+    onWatchTogether: ((UnifiedMediaItem) -> Unit)? = null,
     onMetadataUpdated: () -> Unit
 ) {
     val context = LocalContext.current
@@ -492,6 +496,7 @@ internal fun DetailScreen(
         val startOverFocus = remember { FocusRequester() }
         val myListFocus = remember { FocusRequester() }
         val watchedFocus = remember { FocusRequester() }
+        val watchTogetherFocus = remember { FocusRequester() }
         val externalFocus = remember { FocusRequester() }
         val fixMatchFocus = remember { FocusRequester() }
         val backFocus = remember { FocusRequester() }
@@ -709,6 +714,16 @@ internal fun DetailScreen(
                                     }
                             )
 
+                            val watchTogetherTarget = if (item.type == "Series") {
+                                episodes.firstOrNull { !it.isPlayed } ?: episodes.firstOrNull()
+                            } else {
+                                item
+                            }
+                            val showWatchTogether = canUseSyncPlay &&
+                                item.origin == MediaOrigin.JELLYFIN &&
+                                onWatchTogether != null &&
+                                watchTogetherTarget != null
+
                             ExpressiveFocusButton(
                                 text = if (isPlayed) "Unwatched" else "Watched",
                                 icon = if (isPlayed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
@@ -720,6 +735,7 @@ internal fun DetailScreen(
                                     .focusProperties {
                                         left = myListFocus
                                         right = when {
+                                            showWatchTogether -> watchTogetherFocus
                                             canOpenExternal -> externalFocus
                                             isSmb -> fixMatchFocus
                                             else -> backFocus
@@ -727,6 +743,27 @@ internal fun DetailScreen(
                                         down = actionDownTarget
                                     }
                             )
+
+                            if (showWatchTogether) {
+                                ExpressiveFocusButton(
+                                    text = if (!syncPlayGroupName.isNullOrBlank()) "Watch Together · $syncPlayGroupName" else "Watch Together",
+                                    icon = Icons.Default.Groups,
+                                    primary = false,
+                                    onFocused = { focusedEpisode = null },
+                                    onClick = { watchTogetherTarget?.let { onWatchTogether?.invoke(it) } },
+                                    modifier = Modifier
+                                        .focusRequester(watchTogetherFocus)
+                                        .focusProperties {
+                                            left = watchedFocus
+                                            right = when {
+                                                canOpenExternal -> externalFocus
+                                                isSmb -> fixMatchFocus
+                                                else -> backFocus
+                                            }
+                                            down = actionDownTarget
+                                        }
+                                )
+                            }
 
                             ExpressiveFocusButton(
                                 text = "External",
@@ -738,7 +775,7 @@ internal fun DetailScreen(
                                 modifier = Modifier
                                     .focusRequester(externalFocus)
                                     .focusProperties {
-                                        left = watchedFocus
+                                        left = if (showWatchTogether) watchTogetherFocus else watchedFocus
                                         right = if (isSmb) fixMatchFocus else backFocus
                                         down = actionDownTarget
                                     }
@@ -754,7 +791,11 @@ internal fun DetailScreen(
                                     modifier = Modifier
                                         .focusRequester(fixMatchFocus)
                                         .focusProperties {
-                                            left = if (canOpenExternal) externalFocus else watchedFocus
+                                            left = when {
+                                                canOpenExternal -> externalFocus
+                                                showWatchTogether -> watchTogetherFocus
+                                                else -> watchedFocus
+                                            }
                                             right = backFocus
                                             down = actionDownTarget
                                         }
@@ -773,6 +814,7 @@ internal fun DetailScreen(
                                         left = when {
                                             isSmb -> fixMatchFocus
                                             canOpenExternal -> externalFocus
+                                            showWatchTogether -> watchTogetherFocus
                                             else -> watchedFocus
                                         }
                                         down = actionDownTarget
@@ -1360,6 +1402,27 @@ internal fun DetailScreen(
                                 enabled = castTarget != null,
                                 primary = false,
                                 onClick = { castTarget?.let(onCastItem) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        if (canUseSyncPlay && item.origin == MediaOrigin.JELLYFIN && onWatchTogether != null) {
+                            val syncTarget = if (item.type == "Series") {
+                                episodes.firstOrNull { !it.isPlayed } ?: episodes.firstOrNull()
+                            } else {
+                                item
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            ExpressiveFocusButton(
+                                text = if (!syncPlayGroupName.isNullOrBlank()) {
+                                    "Watch Together · $syncPlayGroupName"
+                                } else {
+                                    "Watch Together (SyncPlay)"
+                                },
+                                icon = Icons.Default.Groups,
+                                enabled = syncTarget != null,
+                                primary = false,
+                                onClick = { syncTarget?.let { onWatchTogether.invoke(it) } },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }

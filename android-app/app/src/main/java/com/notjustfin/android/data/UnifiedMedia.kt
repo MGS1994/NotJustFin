@@ -7,7 +7,8 @@ import java.time.Instant
 enum class MediaOrigin(val label: String) {
     JELLYFIN("Jellyfin"),
     SMB("SMB"),
-    OFFLINE("Downloaded")
+    OFFLINE("Downloaded"),
+    EXTERNAL("Stream / File")
 }
 
 /**
@@ -50,7 +51,8 @@ data class UnifiedMediaItem(
     val dateAddedMs: Long = 0L,
     val childCount: Int? = null,
     val localFilePath: String? = null,
-    val localSubtitlePath: String? = null
+    val localSubtitlePath: String? = null,
+    val externalUri: String? = null
 )
 
 object UnifiedMediaMapper {
@@ -274,6 +276,26 @@ object UnifiedMediaMapper {
             audioLabel = specs.audioFormat,
             smbShare = share,
             smbRelativePath = relativePath
+        )
+    }
+
+    fun fromExternalUri(uriString: String, displayName: String? = null): UnifiedMediaItem {
+        val rawTitle = displayName?.trim()?.takeIf { it.isNotBlank() }
+            ?: uriString.substringAfterLast('/').substringBefore('?').substringBefore('#')
+                .takeIf { it.isNotBlank() }
+            ?: "External Video"
+        val cleanTitle = rawTitle.substringBeforeLast('.').replace('.', ' ').replace('_', ' ')
+            .ifBlank { rawTitle }
+        val specs = com.notjustfin.android.smb.MediaFilenameParser.parseTechSpecs(rawTitle, uriString)
+        return UnifiedMediaItem(
+            id = "ext:${uriString.hashCode().toUInt()}",
+            origin = MediaOrigin.EXTERNAL,
+            name = cleanTitle,
+            type = "Movie",
+            resolutionLabel = specs.resolution,
+            hdrLabel = specs.hdrFormat,
+            audioLabel = specs.audioFormat,
+            externalUri = uriString
         )
     }
 }

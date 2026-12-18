@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -664,10 +665,14 @@ internal fun PlayerCinemaHud(
     episodesFocusRequester: FocusRequester? = null,
     isCastAvailable: Boolean = false,
     isCastConnected: Boolean = false,
-    onOpenCast: () -> Unit = {}
+    onOpenCast: () -> Unit = {},
+    syncPlayGroupName: String? = null,
+    syncPlayParticipantCount: Int = 0,
+    onOpenSyncPlay: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val backFocusRequester = remember { FocusRequester() }
+    val syncPlayFocusRequester = remember { FocusRequester() }
     val aspectFocusRequester = remember { FocusRequester() }
     val rewindFocusRequester = remember { FocusRequester() }
     val forwardFocusRequester = remember { FocusRequester() }
@@ -812,6 +817,44 @@ internal fun PlayerCinemaHud(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!isTv) {
+                            if (onOpenSyncPlay != null) {
+                                val syncActive = !syncPlayGroupName.isNullOrBlank()
+                                Surface(
+                                    color = if (syncActive) CinemaAmber.copy(alpha = 0.22f) else GlassSurface,
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (syncActive) CinemaAmber.copy(alpha = 0.72f) else HairlineBorder
+                                    ),
+                                    modifier = Modifier.bouncyClickable(
+                                        scaleDown = 0.92f,
+                                        focusShape = RoundedCornerShape(999.dp),
+                                        focusScale = 1.05f,
+                                        onClick = onOpenSyncPlay
+                                    )
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Groups,
+                                            contentDescription = "SyncPlay Watch Together",
+                                            tint = if (syncActive) CinemaAmber else Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        if (syncActive) {
+                                            Text(
+                                                text = if (syncPlayParticipantCount > 0) "${syncPlayParticipantCount}" else "Sync",
+                                                color = CinemaAmber,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             if (isCastAvailable) {
                                 MinimalHudIconButton(
                                     icon = if (isCastConnected) Icons.Default.CastConnected else Icons.Default.Cast,
@@ -864,6 +907,29 @@ internal fun PlayerCinemaHud(
                                 }
                             }
                         } else {
+                            if (onOpenSyncPlay != null) {
+                                val syncActive = !syncPlayGroupName.isNullOrBlank()
+                                val syncLabel = if (syncActive) {
+                                    "SyncPlay · ${syncPlayParticipantCount.coerceAtLeast(1)}"
+                                } else {
+                                    "SyncPlay"
+                                }
+                                TvPlayerPillButton(
+                                    icon = Icons.Default.Groups,
+                                    label = syncLabel,
+                                    active = syncActive,
+                                    onFocused = onHudFocusActivity,
+                                    modifier = Modifier
+                                        .focusRequester(syncPlayFocusRequester)
+                                        .focusProperties {
+                                            up = FocusRequester.Cancel
+                                            left = backFocusRequester
+                                            right = aspectFocusRequester
+                                            down = playPauseFocusRequester
+                                        },
+                                    onClick = onOpenSyncPlay
+                                )
+                            }
                             TvPlayerPillButton(
                                 icon = Icons.Default.Fullscreen,
                                 label = "Aspect · $currentResizeLabel",
@@ -872,7 +938,7 @@ internal fun PlayerCinemaHud(
                                     .focusRequester(aspectFocusRequester)
                                     .focusProperties {
                                         up = FocusRequester.Cancel
-                                        left = backFocusRequester
+                                        left = if (onOpenSyncPlay != null) syncPlayFocusRequester else backFocusRequester
                                         right = FocusRequester.Cancel
                                         down = playPauseFocusRequester
                                     },

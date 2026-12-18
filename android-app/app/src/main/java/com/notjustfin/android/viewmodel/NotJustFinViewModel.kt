@@ -8,6 +8,9 @@ import com.notjustfin.android.BuildConfig
 import com.notjustfin.android.data.AppReleaseInfo
 import com.notjustfin.android.data.AppSourceMode
 import com.notjustfin.android.data.AppUpdater
+import com.notjustfin.android.data.DeviceCodePrompt
+import com.notjustfin.android.data.DevicePollOutcome
+import com.notjustfin.android.data.ExternalMediaUriHelper
 import com.notjustfin.android.data.InstallLaunchStatus
 import com.notjustfin.android.data.JellyfinClient
 import com.notjustfin.android.data.JellyfinItem
@@ -19,12 +22,17 @@ import com.notjustfin.android.data.PlaybackPreferences
 import com.notjustfin.android.data.PlaybackProgressPayload
 import com.notjustfin.android.data.NotJustFinBackupCodec
 import com.notjustfin.android.data.NotJustFinBackupImportSummary
+import com.notjustfin.android.data.ScrobbleManager
+import com.notjustfin.android.data.ScrobbleServiceSession
 import com.notjustfin.android.data.SeriesTrackPreference
 import com.notjustfin.android.data.ServerSession
 import com.notjustfin.android.data.SessionManager
 import com.notjustfin.android.data.SimilarMediaScorer
 import com.notjustfin.android.data.SmbBackupMergePlanner
 import com.notjustfin.android.data.SmbShareConfig
+import com.notjustfin.android.data.SyncPlayManager
+import com.notjustfin.android.data.SyncPlayRemoteEvent
+import com.notjustfin.android.data.SyncPlayUiState
 import com.notjustfin.android.data.UnifiedMediaItem
 import com.notjustfin.android.data.UnifiedMediaMapper
 import com.notjustfin.android.data.UpdateDownloadProgress
@@ -40,11 +48,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -67,7 +77,16 @@ enum class SourceFilter(val label: String) {
 data class ActivePlayback(
     val item: UnifiedMediaItem,
     val nextEpisode: UnifiedMediaItem? = null,
-    val startFromBeginning: Boolean = false
+    val startFromBeginning: Boolean = false,
+    val startPositionMsOverride: Long? = null
+)
+
+data class ScrobblePairingUiState(
+    val service: String = "", // "trakt" or "simkl"
+    val prompt: DeviceCodePrompt? = null,
+    val isRequestingCode: Boolean = false,
+    val isPolling: Boolean = false,
+    val error: String? = null
 )
 
 data class NotJustFinUiState(
@@ -95,8 +114,12 @@ data class NotJustFinUiState(
     val isRefreshing: Boolean = false,
     val isOfflineNetwork: Boolean = false,
     val loadError: String? = null,
+    val externalLaunchError: String? = null,
     val searchQuery: String = "",
     val scrapeProgress: SmbScrapeProgress = SmbScrapeProgress(),
+    val traktSession: ScrobbleServiceSession = ScrobbleServiceSession(),
+    val simklSession: ScrobbleServiceSession = ScrobbleServiceSession(),
+    val scrobblePairing: ScrobblePairingUiState? = null,
     val availableUpdate: AppReleaseInfo? = null,
     val showUpdateDialog: Boolean = false,
     val checkingUpdate: Boolean = false,
@@ -111,7 +134,9 @@ private data class InitialSessionSnapshot(
     val session: ServerSession?,
     val playbackPreferences: PlaybackPreferences,
     val smbShares: List<SmbShareConfig>,
-    val indexedFolders: List<IndexedSmbFolder>
+    val indexedFolders: List<IndexedSmbFolder>,
+    val traktSession: ScrobbleServiceSession,
+    val simklSession: ScrobbleServiceSession
 )
 
 class NotJustFinViewModel(application: Application) : AndroidViewModel(application) {
@@ -119,13 +144,18 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
     val sessionManager = SessionManager(application)
     val smbDb: SmbCatalogDatabase = SmbCatalogDatabase.getInstance(application)
     val offlineDownloads: StateFlow<Map<String, OfflineDownloadRecord>> = OfflineDownloadManager.downloads
+    val syncPlayState: StateFlow<SyncPlayUiState> = SyncPlayManager.state
 
     private val _uiState = MutableStateFlow(NotJustFinUiState())
     val uiState: StateFlow<NotJustFinUiState> = _uiState.asStateFlow()
 
+    @Volatile
+    private var itemLookupById: Map<String, UnifiedMediaItem> = emptyMap()
+
     private var refreshJob: Job? = null
     private var scrapeJob: Job? = null
     private var playbackJob: Job? = null
+    private var pairingJob: Job? = null
     private var hasAutoBackfilled = false
 
     init {
@@ -138,7 +168,9 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                     session = sessionManager.loadSession(),
                     playbackPreferences = sessionManager.loadPlaybackPreferences(),
                     smbShares = sessionManager.loadSmbShares(),
-                    indexedFolders = smbDb.getIndexedFolders()
+                    indexedFolders = smbDb.getIndexedFolders(),
+                    traktSession = sessionManager.loadTraktSession(),
+                    simklSession = sessionManager.loadSimklSession()
                 )
             }
             _uiState.update { state ->
@@ -150,12 +182,21 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                     playbackPreferences = loaded.playbackPreferences,
                     smbShares = if (state.smbShares.isEmpty()) loaded.smbShares else state.smbShares,
                     indexedFolders = if (state.indexedFolders.isEmpty()) loaded.indexedFolders else state.indexedFolders,
-                    smbSetupDismissed = state.smbSetupDismissed || loaded.smbShares.isNotEmpty()
+                    smbSetupDismissed = state.smbSetupDismissed || loaded.smbShares.isNotEmpty(),
+                    traktSession = loaded.traktSession,
+                    simklSession = loaded.simklSession
                 )
             }
             val effectiveMode = _uiState.value.sourceMode
             maybeRunAutoBackfill(effectiveMode)
             refreshLibrary()
+        }
+        viewModelScope.launch {
+            SyncPlayManager.remoteEvents.collect { evt ->
+                if (evt is SyncPlayRemoteEvent.QueueItemChanged) {
+                    handleSyncPlayQueueItem(evt.itemId, evt.startPositionMs)
+                }
+            }
         }
         viewModelScope.launch {
             val latest = AppUpdater.checkForUpdate()
@@ -483,10 +524,14 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { state ->
                 // Preserve previously cached Jellyfin shelves when a background refresh fails so UI never goes blank
                 val keepCached = jellyfinFailed && !wantsSmb && state.libraryItems.isNotEmpty()
+                val finalResume = if (keepCached) state.resumeItems else combinedResume
+                val finalNextUp = if (keepCached) state.nextUpItems else combinedNextUp
+                val finalLibrary = if (keepCached) state.libraryItems else combinedLibrary
+                rebuildLookupIndex(finalResume, finalNextUp, finalLibrary)
                 state.copy(
-                    resumeItems = if (keepCached) state.resumeItems else combinedResume,
-                    nextUpItems = if (keepCached) state.nextUpItems else combinedNextUp,
-                    libraryItems = if (keepCached) state.libraryItems else combinedLibrary,
+                    resumeItems = finalResume,
+                    nextUpItems = finalNextUp,
+                    libraryItems = finalLibrary,
                     collections = if (keepCached) state.collections else combinedCollections,
                     loading = false,
                     isRefreshing = false,
@@ -494,6 +539,23 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
         }
+    }
+
+    private fun rebuildLookupIndex(
+        resume: List<UnifiedMediaItem>,
+        nextUp: List<UnifiedMediaItem>,
+        library: List<UnifiedMediaItem>
+    ) {
+        val index = HashMap<String, UnifiedMediaItem>(library.size + resume.size + nextUp.size + 16)
+        for (item in library) {
+            index[item.id] = item
+            for (ep in item.smbEpisodes) {
+                index.putIfAbsent(ep.id, ep)
+            }
+        }
+        for (item in nextUp) index.putIfAbsent(item.id, item)
+        for (item in resume) index.putIfAbsent(item.id, item)
+        itemLookupById = index
     }
 
     fun selectTab(tab: NavTab) {
@@ -526,15 +588,25 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
     fun startPlayback(
         target: UnifiedMediaItem,
         explicitNext: UnifiedMediaItem? = null,
-        startFromBeginning: Boolean = false
+        startFromBeginning: Boolean = false,
+        startPositionMsOverride: Long? = null
     ) {
         val activeSession = _uiState.value.session
         val shares = _uiState.value.smbShares
         playbackJob?.cancel()
         playbackJob = viewModelScope.launch {
             runSuspendCatching {
-                if (target.origin == MediaOrigin.OFFLINE || !target.localFilePath.isNullOrBlank()) {
-                    _uiState.update { it.copy(activePlayback = ActivePlayback(target, explicitNext, startFromBeginning)) }
+                if (target.origin == MediaOrigin.EXTERNAL || target.origin == MediaOrigin.OFFLINE || !target.localFilePath.isNullOrBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            activePlayback = ActivePlayback(
+                                item = target,
+                                nextEpisode = explicitNext,
+                                startFromBeginning = startFromBeginning,
+                                startPositionMsOverride = startPositionMsOverride
+                            )
+                        )
+                    }
                     return@runSuspendCatching
                 }
 
@@ -557,7 +629,7 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                                     localSubtitlePath = epOffline.localSubtitlePath
                                 )
                             } else firstToPlay
-                            _uiState.update { it.copy(activePlayback = ActivePlayback(playable, nextEp, startFromBeginning)) }
+                            _uiState.update { it.copy(activePlayback = ActivePlayback(playable, nextEp, startFromBeginning, startPositionMsOverride)) }
                         }
                     } else {
                         val nextEp = explicitNext ?: findNextSmbEpisode(target, smbDb, shares)
@@ -568,7 +640,7 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                                 localSubtitlePath = localCopy.localSubtitlePath
                             )
                         } else target
-                        _uiState.update { it.copy(activePlayback = ActivePlayback(playable, nextEp, startFromBeginning)) }
+                        _uiState.update { it.copy(activePlayback = ActivePlayback(playable, nextEp, startFromBeginning, startPositionMsOverride)) }
                     }
                 } else {
                     if (localCopy != null) {
@@ -584,7 +656,8 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                                         localSubtitlePath = localCopy.localSubtitlePath
                                     ),
                                     nextEp,
-                                    startFromBeginning
+                                    startFromBeginning,
+                                    startPositionMsOverride
                                 )
                             )
                         }
@@ -613,11 +686,11 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                                     localSubtitlePath = epOffline.localSubtitlePath
                                 )
                             } else mappedFirst
-                            _uiState.update { it.copy(activePlayback = ActivePlayback(playable, nextEp, startFromBeginning)) }
+                            _uiState.update { it.copy(activePlayback = ActivePlayback(playable, nextEp, startFromBeginning, startPositionMsOverride)) }
                         }
                     } else {
                         val nextEp = explicitNext ?: findNextJellyfinEpisode(sess, jf)
-                        _uiState.update { it.copy(activePlayback = ActivePlayback(target, nextEp, startFromBeginning)) }
+                        _uiState.update { it.copy(activePlayback = ActivePlayback(target, nextEp, startFromBeginning, startPositionMsOverride)) }
                     }
                 }
             }
@@ -648,8 +721,9 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
     fun exitPlayback() {
         val currentState = _uiState.value
         val closingItem = currentState.activePlayback?.item
+        val isExternalStream = closingItem?.origin == MediaOrigin.EXTERNAL
         val isRawFolderVideo = closingItem != null &&
-            (closingItem.id.startsWith("smbraw:") || closingItem.type.equals("Video", ignoreCase = true))
+            (isExternalStream || closingItem.id.startsWith("smbraw:") || closingItem.type.equals("Video", ignoreCase = true))
 
         val cachedDetail = if (
             closingItem != null &&
@@ -973,11 +1047,7 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
         val state = _uiState.value
         if (state.sourceMode == null) return
 
-        val directMatch = state.resumeItems.firstOrNull { it.id == targetId }
-            ?: state.nextUpItems.firstOrNull { it.id == targetId }
-            ?: state.libraryItems.firstOrNull { it.id == targetId }
-            ?: state.libraryItems.asSequence().flatMap { it.smbEpisodes.asSequence() }.firstOrNull { it.id == targetId }
-
+        val directMatch = itemLookupById[targetId]
         if (directMatch != null) {
             onConsumed()
             startPlayback(directMatch)
@@ -986,35 +1056,370 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
 
         if (!state.loading) {
             viewModelScope.launch {
-                val smbRecord = withContext(Dispatchers.IO) { smbDb.getMediaById(targetId) }
-                if (smbRecord != null) {
-                    val share = state.smbShares.firstOrNull { it.id == smbRecord.shareId }
-                    if (share != null) {
-                        onConsumed()
-                        startPlayback(UnifiedMediaMapper.fromSmbRecord(smbRecord, share))
-                        return@launch
-                    }
-                }
-                val sess = state.session
-                if (sess != null && targetId.startsWith("jf:")) {
-                    val jfId = targetId.removePrefix("jf:")
-                    val fetched = runSuspendCatching {
-                        val service = JellyfinClient.createService(sess.serverUrl)
-                        val auth = JellyfinClient.authHeader(sess.deviceId, sess.accessToken)
-                        val full = service.getItemDetail(auth, sess.userId, jfId)
-                        UnifiedMediaMapper.fromJellyfin(sess, full)
-                    }.getOrNull()
-                    if (fetched != null) {
-                        onConsumed()
-                        startPlayback(fetched)
-                        return@launch
-                    }
+                val resolved = resolveItemByIdFromStorageOrServer(targetId, state)
+                if (resolved != null) {
+                    onConsumed()
+                    startPlayback(resolved)
+                    return@launch
                 }
                 if (state.libraryItems.isNotEmpty() || state.loadError != null) {
                     onConsumed()
                 }
             }
         }
+    }
+
+    fun resolveDetailDeepLink(targetId: String, onConsumed: () -> Unit) {
+        val state = _uiState.value
+        if (state.sourceMode == null) return
+
+        val directMatch = itemLookupById[targetId]
+        if (directMatch != null) {
+            onConsumed()
+            selectItem(directMatch)
+            return
+        }
+
+        if (!state.loading) {
+            viewModelScope.launch {
+                val resolved = resolveItemByIdFromStorageOrServer(targetId, state)
+                if (resolved != null) {
+                    onConsumed()
+                    selectItem(resolved)
+                    return@launch
+                }
+                if (state.libraryItems.isNotEmpty() || state.loadError != null) {
+                    onConsumed()
+                }
+            }
+        }
+    }
+
+    fun applyVoiceSearchQuery(query: String, onConsumed: () -> Unit) {
+        if (_uiState.value.sourceMode == null) return
+        _uiState.update {
+            it.copy(
+                activePlayback = null,
+                selectedItem = null,
+                selectedCollection = null,
+                showDownloadsScreen = false,
+                activeTab = NavTab.Search,
+                searchQuery = query.trim()
+            )
+        }
+        onConsumed()
+    }
+
+    fun launchExternalMedia(rawUri: String, displayName: String? = null): Boolean {
+        val trimmed = rawUri.trim()
+        if (ExternalMediaUriHelper.isMagnetUri(trimmed)) {
+            _uiState.update {
+                it.copy(
+                    externalLaunchError = "Magnet torrent links require an external torrent streamer; NotJustFin plays local files and HTTP/HTTPS/RTSP streams directly."
+                )
+            }
+            return false
+        }
+        if (!ExternalMediaUriHelper.isSupportedExternalMediaUri(trimmed)) {
+            _uiState.update {
+                it.copy(
+                    externalLaunchError = "Unsupported media link. Paste a local file, http://, https://, or rtsp:// URL."
+                )
+            }
+            return false
+        }
+        val item = UnifiedMediaMapper.fromExternalUri(trimmed, displayName)
+        _uiState.update {
+            it.copy(
+                externalLaunchError = null,
+                activePlayback = ActivePlayback(
+                    item = item,
+                    startFromBeginning = true
+                )
+            )
+        }
+        return true
+    }
+
+    fun showExternalError(message: String) {
+        _uiState.update { it.copy(externalLaunchError = message) }
+    }
+
+    fun dismissExternalError() {
+        _uiState.update { it.copy(externalLaunchError = null) }
+    }
+
+    private suspend fun resolveItemByIdFromStorageOrServer(
+        targetId: String,
+        state: NotJustFinUiState
+    ): UnifiedMediaItem? {
+        if (targetId.startsWith("smbseries:")) {
+            val shares = state.smbShares
+            val found = withContext(Dispatchers.IO) {
+                val records = smbDb.getAllMediaItems()
+                val proj = UnifiedMediaMapper.buildSmbLibrary(records, shares.associateBy { it.id })
+                proj.libraryItems.firstOrNull { it.id == targetId }
+            }
+            if (found != null) return found
+        }
+        val smbRecord = withContext(Dispatchers.IO) { smbDb.getMediaById(targetId) }
+        if (smbRecord != null) {
+            val share = state.smbShares.firstOrNull { it.id == smbRecord.shareId }
+            if (share != null) return UnifiedMediaMapper.fromSmbRecord(smbRecord, share)
+        }
+        val sess = state.session
+        if (sess != null && (targetId.startsWith("jf:") || !targetId.contains(':'))) {
+            val jfId = targetId.removePrefix("jf:")
+            val fetched = runSuspendCatching {
+                val service = JellyfinClient.createService(sess.serverUrl)
+                val auth = JellyfinClient.authHeader(sess.deviceId, sess.accessToken)
+                val full = service.getItemDetail(auth, sess.userId, jfId)
+                UnifiedMediaMapper.fromJellyfin(sess, full)
+            }.getOrNull()
+            if (fetched != null) return fetched
+        }
+        return null
+    }
+
+    // --- Jellyfin SyncPlay (Watch Together) ---
+
+    fun refreshSyncPlayGroups() {
+        val sess = _uiState.value.session ?: return
+        viewModelScope.launch {
+            SyncPlayManager.refreshGroups(sess)
+        }
+    }
+
+    fun createSyncPlayRoom(groupName: String) {
+        val sess = _uiState.value.session ?: return
+        viewModelScope.launch {
+            SyncPlayManager.createRoom(sess, groupName)
+        }
+    }
+
+    fun joinSyncPlayRoom(groupId: String) {
+        val sess = _uiState.value.session ?: return
+        viewModelScope.launch {
+            SyncPlayManager.joinRoom(sess, groupId)
+        }
+    }
+
+    fun leaveSyncPlayRoom() {
+        val sess = _uiState.value.session
+        viewModelScope.launch {
+            SyncPlayManager.leaveRoom(sess)
+        }
+    }
+
+    fun startSyncPlayOnItem(item: UnifiedMediaItem, startPositionMs: Long = 0L) {
+        val sess = _uiState.value.session ?: return
+        val jfId = item.jellyfinItem?.id ?: item.id.removePrefix("jf:")
+        viewModelScope.launch {
+            if (SyncPlayManager.state.value.activeGroup == null) {
+                SyncPlayManager.createRoom(sess, "${sess.username}'s Watch Party")
+            }
+            SyncPlayManager.startItemInRoom(sess, jfId, startPositionMs)
+            val resolved = if (item.type.equals("Series", ignoreCase = true)) null else item
+            if (resolved != null) {
+                startPlayback(resolved, startPositionMsOverride = startPositionMs)
+            } else {
+                startPlayback(item, startPositionMsOverride = startPositionMs)
+            }
+        }
+    }
+
+    private suspend fun handleSyncPlayQueueItem(itemId: String, startPositionMs: Long) {
+        val state = _uiState.value
+        val sess = state.session ?: return
+        val currentPlayingJfId = state.activePlayback?.item?.jellyfinItem?.id
+            ?: state.activePlayback?.item?.id?.removePrefix("jf:")
+        if (currentPlayingJfId == itemId) return
+
+        val resolved = itemLookupById["jf:$itemId"] ?: runSuspendCatching {
+            val service = JellyfinClient.createService(sess.serverUrl)
+            val auth = JellyfinClient.authHeader(sess.deviceId, sess.accessToken)
+            val detail = service.getItemDetail(auth, sess.userId, itemId)
+            UnifiedMediaMapper.fromJellyfin(sess, detail)
+        }.getOrNull() ?: return
+
+        startPlayback(
+            target = resolved,
+            startFromBeginning = startPositionMs < 2000L,
+            startPositionMsOverride = startPositionMs
+        )
+    }
+
+    // --- Trakt & Simkl Device Code OAuth Pairing ---
+
+    fun startTraktPairing(clientIdInput: String, clientSecretInput: String) {
+        val cleanId = clientIdInput.trim().ifBlank { BuildConfig.TRAKT_CLIENT_ID.trim() }
+        val cleanSecret = clientSecretInput.trim().ifBlank { BuildConfig.TRAKT_CLIENT_SECRET.trim() }
+        pairingJob?.cancel()
+        pairingJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    scrobblePairing = ScrobblePairingUiState(
+                        service = "trakt",
+                        isRequestingCode = true
+                    )
+                )
+            }
+            val codeResult = ScrobbleManager.requestTraktDeviceCode(cleanId)
+            val prompt = codeResult.getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        scrobblePairing = ScrobblePairingUiState(
+                            service = "trakt",
+                            error = err.message ?: "Unable to reach Trakt."
+                        )
+                    )
+                }
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    scrobblePairing = ScrobblePairingUiState(
+                        service = "trakt",
+                        prompt = prompt,
+                        isPolling = true
+                    )
+                )
+            }
+            var intervalSec = prompt.intervalSec.coerceAtLeast(2)
+            val deadlineMs = System.currentTimeMillis() + prompt.expiresInSec * 1000L
+            while (isActive && System.currentTimeMillis() < deadlineMs) {
+                delay(intervalSec * 1000L)
+                when (val outcome = ScrobbleManager.pollTraktDeviceToken(cleanId, cleanSecret, prompt.deviceCode)) {
+                    DevicePollOutcome.Pending -> Unit
+                    DevicePollOutcome.SlowDown -> intervalSec += 2
+                    is DevicePollOutcome.Success -> {
+                        withContext(Dispatchers.IO) {
+                            sessionManager.saveTraktSession(outcome.session)
+                        }
+                        _uiState.update {
+                            it.copy(
+                                traktSession = outcome.session,
+                                scrobblePairing = null
+                            )
+                        }
+                        return@launch
+                    }
+                    is DevicePollOutcome.Failed -> {
+                        _uiState.update {
+                            it.copy(
+                                scrobblePairing = ScrobblePairingUiState(
+                                    service = "trakt",
+                                    error = outcome.message
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    scrobblePairing = ScrobblePairingUiState(
+                        service = "trakt",
+                        error = "Trakt pairing timed out. Try again."
+                    )
+                )
+            }
+        }
+    }
+
+    fun startSimklPairing(clientIdInput: String) {
+        val cleanId = clientIdInput.trim().ifBlank { BuildConfig.SIMKL_CLIENT_ID.trim() }
+        pairingJob?.cancel()
+        pairingJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    scrobblePairing = ScrobblePairingUiState(
+                        service = "simkl",
+                        isRequestingCode = true
+                    )
+                )
+            }
+            val codeResult = ScrobbleManager.requestSimklPin(cleanId)
+            val prompt = codeResult.getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        scrobblePairing = ScrobblePairingUiState(
+                            service = "simkl",
+                            error = err.message ?: "Unable to reach Simkl."
+                        )
+                    )
+                }
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    scrobblePairing = ScrobblePairingUiState(
+                        service = "simkl",
+                        prompt = prompt,
+                        isPolling = true
+                    )
+                )
+            }
+            val intervalSec = prompt.intervalSec.coerceAtLeast(3)
+            val deadlineMs = System.currentTimeMillis() + prompt.expiresInSec * 1000L
+            while (isActive && System.currentTimeMillis() < deadlineMs) {
+                delay(intervalSec * 1000L)
+                when (val outcome = ScrobbleManager.pollSimklPinToken(cleanId, prompt.userCode)) {
+                    DevicePollOutcome.Pending -> Unit
+                    DevicePollOutcome.SlowDown -> delay(2000L)
+                    is DevicePollOutcome.Success -> {
+                        withContext(Dispatchers.IO) {
+                            sessionManager.saveSimklSession(outcome.session)
+                        }
+                        _uiState.update {
+                            it.copy(
+                                simklSession = outcome.session,
+                                scrobblePairing = null
+                            )
+                        }
+                        return@launch
+                    }
+                    is DevicePollOutcome.Failed -> {
+                        _uiState.update {
+                            it.copy(
+                                scrobblePairing = ScrobblePairingUiState(
+                                    service = "simkl",
+                                    error = outcome.message
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    scrobblePairing = ScrobblePairingUiState(
+                        service = "simkl",
+                        error = "Simkl PIN expired. Try again."
+                    )
+                )
+            }
+        }
+    }
+
+    fun cancelScrobblePairing() {
+        pairingJob?.cancel()
+        pairingJob = null
+        _uiState.update { it.copy(scrobblePairing = null) }
+    }
+
+    fun disconnectTrakt() {
+        pairingJob?.cancel()
+        sessionManager.clearTraktSession()
+        _uiState.update { it.copy(traktSession = ScrobbleServiceSession(), scrobblePairing = null) }
+    }
+
+    fun disconnectSimkl() {
+        pairingJob?.cancel()
+        sessionManager.clearSimklSession()
+        _uiState.update { it.copy(simklSession = ScrobbleServiceSession(), scrobblePairing = null) }
     }
 
     fun checkForUpdateManually(onFoundOpenDialog: () -> Unit = {}) {

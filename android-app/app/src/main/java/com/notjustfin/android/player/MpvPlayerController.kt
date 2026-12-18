@@ -67,6 +67,8 @@ class MpvPlayerController(
     context: Context,
     private val displayCaps: DisplayDynamicRangeCaps,
     private val forceToneMapping: Boolean,
+    private val isTv: Boolean = false,
+    private val forceStereoDownmix: Boolean = false,
     private val onStateChanged: (MpvPlaybackState) -> Unit
 ) : MPVLib.EventObserver, MPVLib.LogObserver, SurfaceHolder.Callback {
 
@@ -194,24 +196,33 @@ class MpvPlayerController(
 
     private fun configureBaseOptionsLocked() {
         val cacheDir = File(appContext.cacheDir, "mpv_shaders").apply { mkdirs() }
-        // Video output & hardware acceleration with automatic gpu-next -> gpu + software fallback
-        activeVo = "gpu-next,gpu"
-        MPVLib.setOptionString("vo", "null") // Switched to gpu-next,gpu once SurfaceView is ready
+        // TV zero-copy GPU profile avoids heavy libplacebo DV shader stalls & OOM on TV SoCs
+        activeVo = if (isTv) "gpu,gpu-next" else "gpu-next,gpu"
+        MPVLib.setOptionString("vo", "null") // Switched to activeVo once SurfaceView is ready
         MPVLib.setOptionString("force-window", "no")
         MPVLib.setOptionString("gpu-context", "android")
         MPVLib.setOptionString("opengl-es", "yes")
         MPVLib.setOptionString("gpu-shader-cache-dir", cacheDir.absolutePath)
-        MPVLib.setOptionString("hwdec", "mediacodec-copy")
+        MPVLib.setOptionString("hwdec", "mediacodec,mediacodec-copy")
         MPVLib.setOptionString("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
+        MPVLib.setOptionString("framedrop", "vo")
+        MPVLib.setOptionString("vd-lavc-dr", "yes")
         MPVLib.setOptionString("vd-lavc-threads", "0")
         MPVLib.setOptionString("vd-lavc-fast", "yes")
         MPVLib.setOptionString("ao", "audiotrack,opensles")
+        val initialChannels = resolveAudioChannelLayout(
+            mode = pendingPrefs.audioPassthroughMode,
+            hdmiCaps = hdmiCapabilities,
+            forceStereoDownmix = forceStereoDownmix
+        )
+        MPVLib.setOptionString("audio-channels", initialChannels)
+        MPVLib.setOptionString("audio-normalize-downmix", if (initialChannels == "stereo") "yes" else "no")
         MPVLib.setOptionString("volume-max", "200")
 
-        // Real-time GPU HDR / Dolby Vision tone-mapping configuration
+        // Real-time GPU HDR / Dolby Vision tone-mapping configuration (bt.2390 works on both gpu & gpu-next)
         val shouldToneMapToSdr = forceToneMapping || !displayCaps.supportsAnyHdr
         if (shouldToneMapToSdr) {
-            MPVLib.setOptionString("tone-mapping", "bt.2446a")
+            MPVLib.setOptionString("tone-mapping", "bt.2390")
             MPVLib.setOptionString("hdr-compute-peak", "no")
             MPVLib.setOptionString("target-trc", "srgb")
             MPVLib.setOptionString("target-prim", "bt.709")
@@ -222,13 +233,13 @@ class MpvPlayerController(
             MPVLib.setOptionString("target-colorspace-hint", "yes")
         }
 
-        // Streaming & SMB/HTTP demuxer resilience (disable ytdl & lua hooks on Android)
+        // Streaming & SMB/HTTP demuxer resilience with TV-safe native RAM limits
         MPVLib.setOptionString("ytdl", "no")
         MPVLib.setOptionString("load-scripts", "no")
         MPVLib.setOptionString("cache", "yes")
         MPVLib.setOptionString("cache-pause-initial", "yes")
-        MPVLib.setOptionString("demuxer-max-bytes", "64MiB")
-        MPVLib.setOptionString("demuxer-max-back-bytes", "24MiB")
+        MPVLib.setOptionString("demuxer-max-bytes", if (isTv) "24MiB" else "48MiB")
+        MPVLib.setOptionString("demuxer-max-back-bytes", if (isTv) "8MiB" else "16MiB")
         MPVLib.setOptionString("network-timeout", "30")
         MPVLib.setOptionString("tls-verify", "yes")
         ensureAndroidCaBundleFile(appContext)?.let { caFile ->
@@ -507,8 +518,21 @@ class MpvPlayerController(
         val gainDb = prefs.audioBoostDb.coerceIn(0, 12)
         val targetVolume = (100.0 + gainDb * 8.33).coerceIn(100.0, 200.0)
         runCatching { MPVLib.setPropertyDouble("volume", targetVolume) }
-        val spdifCodecs = buildAudioSpdifOption(prefs.audioPassthroughMode, hdmiCapabilities)
+        val spdifCodecs = buildAudioSpdifOption(
+            mode = prefs.audioPassthroughMode,
+            hdmiCaps = hdmiCapabilities,
+            forceStereoDownmix = forceStereoDownmix
+        )
         runCatching { MPVLib.setPropertyString("audio-spdif", spdifCodecs) }
+        val targetChannels = resolveAudioChannelLayout(
+            mode = prefs.audioPassthroughMode,
+            hdmiCaps = hdmiCapabilities,
+            forceStereoDownmix = forceStereoDownmix
+        )
+        runCatching { MPVLib.setPropertyString("audio-channels", targetChannels) }
+        runCatching {
+            MPVLib.setPropertyString("audio-normalize-downmix", if (targetChannels == "stereo") "yes" else "no")
+        }
         if (prefs.preferredAudioLanguage != "auto") {
             val iso2 = LanguageCatalog.toIso2(prefs.preferredAudioLanguage)
             val alangVal = listOfNotNull(prefs.preferredAudioLanguage, iso2).distinct().joinToString(",")
@@ -1067,19 +1091,38 @@ class MpvPlayerController(
             }
         }
 
+        internal fun resolveAudioChannelLayout(
+            mode: String,
+            hdmiCaps: HdmiAudioCapabilitySummary,
+            forceStereoDownmix: Boolean = false
+        ): String {
+            if (forceStereoDownmix) return "stereo"
+            return when (mode.lowercase(Locale.US)) {
+                "pcm" -> "stereo"
+                "force" -> "auto-safe"
+                else -> if (!hdmiCaps.hasExternalBitstreamSink || !hdmiCaps.supportsPassthrough) {
+                    "stereo"
+                } else {
+                    "auto-safe"
+                }
+            }
+        }
+
         /**
          * Maps NotJustFin's `audioPassthroughMode` preference and detected HDMI sink capabilities to
          * mpv's `audio-spdif` codec list (`""` forces PCM decode).
          */
         internal fun buildAudioSpdifOption(
             mode: String,
-            hdmiCaps: HdmiAudioCapabilitySummary
+            hdmiCaps: HdmiAudioCapabilitySummary,
+            forceStereoDownmix: Boolean = false
         ): String {
+            if (forceStereoDownmix && !mode.equals("force", ignoreCase = true)) return ""
             return when (mode.lowercase(Locale.US)) {
                 "pcm" -> ""
                 "force" -> "ac3,eac3,dts,dts-hd,truehd"
                 else -> { // "auto"
-                    if (!hdmiCaps.supportsPassthrough) return ""
+                    if (!hdmiCaps.supportsPassthrough || !hdmiCaps.hasExternalBitstreamSink) return ""
                     val spdif = linkedSetOf<String>()
                     hdmiCaps.supportedLabels.forEach { label ->
                         when (label.uppercase(Locale.US)) {

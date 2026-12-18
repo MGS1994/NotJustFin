@@ -301,5 +301,50 @@ class UniversalPlaybackEngineTest {
         assertEquals("", MpvPlayerController.buildAudioSpdifOption("auto", stereoTv))
         assertEquals("ac3,eac3", MpvPlayerController.buildAudioSpdifOption("auto", ddOnlyBar))
         assertEquals("ac3,eac3,dts,dts-hd,truehd", MpvPlayerController.buildAudioSpdifOption("auto", fullAvr))
+        assertEquals("", MpvPlayerController.buildAudioSpdifOption("auto", fullAvr, forceStereoDownmix = true))
+
+        assertEquals("stereo", MpvPlayerController.resolveAudioChannelLayout("auto", stereoTv))
+        assertEquals("stereo", MpvPlayerController.resolveAudioChannelLayout("auto", fullAvr, forceStereoDownmix = true))
+        assertEquals("auto-safe", MpvPlayerController.resolveAudioChannelLayout("auto", fullAvr))
+        assertEquals("stereo", MpvPlayerController.resolveAudioChannelLayout("pcm", fullAvr))
+    }
+
+    @Test
+    fun exoRecoveryLadderTriesDvToHevcAndStereoPcmBeforeMpv() {
+        val dvFirst = PlayerEngineRouter.nextExoRecoveryAction(
+            enginePreference = "auto",
+            errorCode = PlaybackException.ERROR_CODE_DECODING_FAILED,
+            isDolbyVisionStream = true,
+            isDolbyVisionProfile5 = false,
+            alreadyForcedDvToHevc = false,
+            alreadyForcedStereoPcm = false,
+            alreadyPreferExtensionDecoders = false,
+            alreadyTriedMpv = false
+        )
+        assertEquals(PlayerEngineRouter.ExoRecoveryAction.RETRY_DV_TO_HEVC, dvFirst)
+
+        val audioAfterDv = PlayerEngineRouter.nextExoRecoveryAction(
+            enginePreference = "auto",
+            errorCode = PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+            isDolbyVisionStream = true,
+            isDolbyVisionProfile5 = false,
+            alreadyForcedDvToHevc = true,
+            alreadyForcedStereoPcm = false,
+            alreadyPreferExtensionDecoders = false,
+            alreadyTriedMpv = false
+        )
+        assertEquals(PlayerEngineRouter.ExoRecoveryAction.RETRY_STEREO_PCM_AND_FFMPEG, audioAfterDv)
+
+        val mpvAfterExoRetries = PlayerEngineRouter.nextExoRecoveryAction(
+            enginePreference = "auto",
+            errorCode = PlaybackException.ERROR_CODE_DECODING_FAILED,
+            isDolbyVisionStream = true,
+            isDolbyVisionProfile5 = false,
+            alreadyForcedDvToHevc = true,
+            alreadyForcedStereoPcm = true,
+            alreadyPreferExtensionDecoders = true,
+            alreadyTriedMpv = false
+        )
+        assertEquals(PlayerEngineRouter.ExoRecoveryAction.FALLBACK_MPV, mpvAfterExoRetries)
     }
 }

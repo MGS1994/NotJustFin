@@ -102,6 +102,10 @@ class SmbCatalogDatabase(context: Context) :
 
     private val gson = Gson()
 
+    init {
+        runCatching { setWriteAheadLoggingEnabled(true) }
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -151,6 +155,8 @@ class SmbCatalogDatabase(context: Context) :
         )
         db.execSQL("CREATE INDEX idx_smb_media_share ON smb_media_items(share_id)")
         db.execSQL("CREATE INDEX idx_smb_media_series ON smb_media_items(series_key)")
+        db.execSQL("CREATE INDEX idx_smb_media_title ON smb_media_items(title)")
+        db.execSQL("CREATE INDEX idx_smb_media_series_title ON smb_media_items(series_title)")
         createOfflineDownloadsTable(db)
     }
 
@@ -166,6 +172,10 @@ class SmbCatalogDatabase(context: Context) :
         }
         if (oldVersion < 4) {
             createOfflineDownloadsTable(db)
+        }
+        if (oldVersion < 5) {
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_smb_media_title ON smb_media_items(title)") }
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_smb_media_series_title ON smb_media_items(series_title)") }
         }
     }
 
@@ -251,6 +261,31 @@ class SmbCatalogDatabase(context: Context) :
         readableDatabase.rawQuery(
             "SELECT * FROM smb_media_items ORDER BY updated_ms DESC",
             null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(readRecord(c))
+            }
+        }
+        return list
+    }
+
+    @Synchronized
+    fun searchMediaItems(query: String, limit: Int = 20): List<SmbMediaRecord> {
+        val cleaned = query.trim().replace("%", "").replace("_", "")
+        if (cleaned.isBlank()) return emptyList()
+        val pattern = "%$cleaned%"
+        val safeLimit = limit.coerceIn(1, 50)
+        val list = mutableListOf<SmbMediaRecord>()
+        readableDatabase.rawQuery(
+            """
+            SELECT * FROM smb_media_items
+            WHERE title LIKE ? COLLATE NOCASE
+               OR series_title LIKE ? COLLATE NOCASE
+               OR genres_csv LIKE ? COLLATE NOCASE
+            ORDER BY last_played_ms DESC, updated_ms DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(pattern, pattern, pattern, safeLimit.toString())
         ).use { c ->
             while (c.moveToNext()) {
                 list.add(readRecord(c))
@@ -595,7 +630,7 @@ class SmbCatalogDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "notjustfin_smb_catalog.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
 
         @Volatile
         private var instance: SmbCatalogDatabase? = null

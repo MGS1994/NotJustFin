@@ -95,8 +95,7 @@ enum class LibrarySortOption(val label: String) {
     NEWEST("Newest"),
     TITLE_AZ("A–Z"),
     YEAR_DESC("Year"),
-    RATING_DESC("Top Rated"),
-    UNWATCHED("Unwatched")
+    RATING_DESC("Top Rated")
 }
 
 @Composable
