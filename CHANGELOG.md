@@ -2,6 +2,13 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.34.0 (2026-12-18)
+
+- test(android): update unit tests for model and router changes (`2a8ffed`)
+- refactor(player): import unused MIME types and SMB data source factory (`7539504`)
+- refactor(player): modularize player setup and refactor detail screen layouts (`23bcbec`)
+- feat(tv): add Android TV global voice search integration (`183d491`)
+
 ## v0.33.0 (2026-12-17)
 
 - refactor(branding): rename application from ReelFin to NotJustFin (`7bebeb9`)
