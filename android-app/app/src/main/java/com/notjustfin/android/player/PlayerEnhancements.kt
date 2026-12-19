@@ -14,16 +14,21 @@ import android.os.Build
 import android.view.Display
 import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.util.Consumer
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.extractor.text.CuesWithTiming
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import androidx.media3.extractor.text.Subtitle
+import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import com.notjustfin.android.data.ChapterInfo
@@ -33,23 +38,61 @@ import com.notjustfin.android.data.PlaybackPreferences
 import kotlin.math.abs
 
 /**
- * Delegating Media3 text renderer that shifts subtitle presentation timing in real time
- * (positive offset delays subtitles later; negative offset shows subtitles earlier) with zero rebuffering.
+ * Modern Media3 1.6.1 subtitle parser factory that applies positive/negative subtitle sync offsets
+ * directly on parsed [CuesWithTiming] timestamps while keeping the genuine, unwrapped TextRenderer
+ * intact inside ExoPlayer.
  */
 @UnstableApi
-class OffsetTextRenderer(
-    private val delegate: Renderer,
+class OffsetSubtitleParserFactory(
+    private val delegate: SubtitleParser.Factory = DefaultSubtitleParserFactory(),
     private val getOffsetMs: () -> Long
-) : Renderer by delegate {
+) : SubtitleParser.Factory {
 
-    override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
-        val shiftedUs = (positionUs - getOffsetMs() * 1_000L).coerceAtLeast(0L)
-        delegate.render(shiftedUs, elapsedRealtimeUs)
-    }
+    override fun supportsFormat(format: Format): Boolean = delegate.supportsFormat(format)
 
-    override fun resetPosition(positionUs: Long) {
-        val shiftedUs = (positionUs - getOffsetMs() * 1_000L).coerceAtLeast(0L)
-        delegate.resetPosition(shiftedUs)
+    override fun getCueReplacementBehavior(format: Format): Int =
+        delegate.getCueReplacementBehavior(format)
+
+    override fun create(format: Format): SubtitleParser {
+        val baseParser = delegate.create(format)
+        return object : SubtitleParser {
+            override fun parse(
+                data: ByteArray,
+                outputOptions: SubtitleParser.OutputOptions,
+                output: Consumer<CuesWithTiming>
+            ) {
+                parse(data, 0, data.size, outputOptions, output)
+            }
+
+            override fun parse(
+                data: ByteArray,
+                offset: Int,
+                length: Int,
+                outputOptions: SubtitleParser.OutputOptions,
+                output: Consumer<CuesWithTiming>
+            ) {
+                val shiftUs = getOffsetMs() * 1_000L
+                if (shiftUs == 0L) {
+                    baseParser.parse(data, offset, length, outputOptions, output)
+                    return
+                }
+                baseParser.parse(data, offset, length, outputOptions) { item ->
+                    val adjustedStart = if (item.startTimeUs == C.TIME_UNSET) {
+                        item.startTimeUs
+                    } else {
+                        (item.startTimeUs + shiftUs).coerceAtLeast(0L)
+                    }
+                    output.accept(CuesWithTiming(item.cues, adjustedStart, item.durationUs))
+                }
+            }
+
+            override fun getCueReplacementBehavior(): Int = baseParser.cueReplacementBehavior
+
+            override fun parseToLegacySubtitle(data: ByteArray, offset: Int, length: Int): Subtitle =
+                baseParser.parseToLegacySubtitle(data, offset, length)
+
+            override fun reset() = baseParser.reset()
+        }
     }
 }
 

@@ -407,7 +407,17 @@ internal fun PlayerSettingsDrawer(
                                         }
                                     }
                                     if (!isOffline && !isSmb) {
-                                        items(jfItem?.subtitleStreams.orEmpty(), key = { "ext-sub-${it.index}" }) { track ->
+                                        val serverSubsToShow = jfItem?.subtitleStreams.orEmpty().let { streams ->
+                                            if (embeddedSubtitleTracks.isNotEmpty()) {
+                                                streams.filter { it.isExternal }
+                                            } else {
+                                                streams
+                                            }
+                                        }
+                                        if (serverSubsToShow.isNotEmpty() && embeddedSubtitleTracks.isNotEmpty()) {
+                                            item { DrawerSectionHeader("External Server Subtitles") }
+                                        }
+                                        items(serverSubsToShow, key = { "ext-sub-${it.index}" }) { track ->
                                             DrawerOptionRow(
                                                 label = track.displayTitle ?: track.language?.uppercase() ?: "Subtitle ${track.index}",
                                                 selected = selectedExternalSubIndex == track.index,

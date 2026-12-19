@@ -47,6 +47,7 @@ import com.notjustfin.android.player.HdmiAudioCapabilitiesHelper
 import com.notjustfin.android.player.HdmiAudioCapabilitySummary
 import com.notjustfin.android.player.LanguageCatalog
 import com.notjustfin.android.player.MpvPlayerController
+import com.notjustfin.android.player.OffsetSubtitleParserFactory
 import com.notjustfin.android.player.PlaybackPersistenceCoordinator
 import com.notjustfin.android.player.ScrubPreviewProvider
 import com.notjustfin.android.player.SkipSegment
@@ -374,6 +375,8 @@ internal fun PlayerExoLoaderEffect(
                         )
                         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                             .buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                            .setIgnoredTextSelectionFlags(0)
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                             .build()
                     }
@@ -426,6 +429,14 @@ internal fun PlayerExoLoaderEffect(
                 }
                 if (offlineSubConfigs.isNotEmpty()) {
                     mediaBuilder.setSubtitleConfigurations(offlineSubConfigs)
+                    if (itemState.pickedLocalSub != null) {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                            .setIgnoredTextSelectionFlags(0)
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .build()
+                    }
                 }
                 exoPlayer.setMediaItem(mediaBuilder.build())
                 exoPlayer.prepare()
@@ -451,10 +462,11 @@ internal fun PlayerExoLoaderEffect(
                 itemState.smbExternalSubs = cachedSubs
 
                 val virtualUri = buildSmbVirtualUri(share.host, relPath)
-                @Suppress("DEPRECATION")
+                val smbSubtitleParserFactory = OffsetSubtitleParserFactory { sessionState.subtitleOffsetRef.get() }
                 val smbExtractorsFactory = DefaultExtractorsFactory()
                     .setConstantBitrateSeekingEnabled(true)
-                    .experimentalSetTextTrackTranscodingEnabled(false)
+                    .setSubtitleParserFactory(smbSubtitleParserFactory)
+                    .experimentalSetTextTrackTranscodingEnabled(true)
 
                 val pickedSubForSmb = itemState.pickedLocalSub?.let { picked ->
                     val pickedFile = File(picked.localPath)
@@ -485,12 +497,20 @@ internal fun PlayerExoLoaderEffect(
                         .setUri(virtualUri)
                         .setSubtitleConfigurations(subConfigs)
                         .build()
-                    @Suppress("DEPRECATION")
+                    if (pickedSubForSmb != null) {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                            .setIgnoredTextSelectionFlags(0)
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .build()
+                    }
                     DefaultMediaSourceFactory(
                         DataSource.Factory { SmbAndLocalFileDataSource(share, relPath) },
                         smbExtractorsFactory
                     )
-                        .experimentalParseSubtitlesDuringExtraction(false)
+                        .setSubtitleParserFactory(smbSubtitleParserFactory)
+                        .experimentalParseSubtitlesDuringExtraction(true)
                         .createMediaSource(mediaItemWithSubs)
                 } else {
                     val videoItem = MediaItem.Builder()
@@ -585,6 +605,8 @@ internal fun PlayerExoLoaderEffect(
                     mediaBuilder.setSubtitleConfigurations(jfSubConfigs)
                     exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                         .buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .setIgnoredTextSelectionFlags(0)
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                         .build()
                 }
@@ -948,8 +970,12 @@ internal fun PlayerWindowAndEngineLifecycleEffects(
         val prefAudioIso = LanguageCatalog.toIso2(effectivePreferredAudioLang)
         val prefSubIso = LanguageCatalog.toIso2(effectivePreferredSubLang)
         val builder = exoPlayer.trackSelectionParameters.buildUpon()
+            .setIgnoredTextSelectionFlags(0)
         if (prefAudioIso != null) builder.setPreferredAudioLanguage(prefAudioIso)
-        if (itemState.selectedExternalSubIndex == null && itemState.pickedLocalSub == null) {
+        if (!itemState.appliedSubDisambiguation &&
+            itemState.selectedExternalSubIndex == null &&
+            itemState.pickedLocalSub == null
+        ) {
             if (effectivePreferredSubLang == "off") {
                 builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             } else if (prefSubIso != null) {

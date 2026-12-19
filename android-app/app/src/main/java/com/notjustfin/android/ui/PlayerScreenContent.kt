@@ -226,6 +226,7 @@ internal fun BoxScope.PlayerViewportAndTouchLayer(
                     player = exoPlayer
                     useController = false
                     resizeMode = currentResizeMode
+                    subtitleView?.visibility = android.view.View.VISIBLE
                     SubtitleStyleHelper.applyStyle(subtitleView, playbackPreferences)
                 }
             },
@@ -234,6 +235,7 @@ internal fun BoxScope.PlayerViewportAndTouchLayer(
                     view.player = exoPlayer
                 }
                 view.resizeMode = currentResizeMode
+                view.subtitleView?.visibility = android.view.View.VISIBLE
                 SubtitleStyleHelper.applyStyle(view.subtitleView, playbackPreferences)
             },
             onRelease = { view ->
@@ -778,12 +780,14 @@ internal fun PlayerDrawerLayer(
             } else {
                 exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                     .buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                     .build()
             }
             if (activeSeriesTrackKey != null) {
                 onSaveSeriesTrackMemory(activeSeriesTrackKey, null, null, "off", null)
             }
+            sessionState.toastLabel = "Subtitles off"
             itemState.drawerTab = null
         },
         onSelectEmbeddedSubtitle = { opt ->
@@ -796,6 +800,8 @@ internal fun PlayerDrawerLayer(
                 opt.group?.let { grp ->
                     exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                         .buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .setIgnoredTextSelectionFlags(0)
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                         .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, opt.trackIndex))
                         .build()
@@ -806,26 +812,33 @@ internal fun PlayerDrawerLayer(
             if (activeSeriesTrackKey != null) {
                 onSaveSeriesTrackMemory(activeSeriesTrackKey, null, null, chosenLang, chosenTitle)
             }
+            sessionState.toastLabel = "Subtitles: ${opt.label}"
             itemState.drawerTab = null
         },
         onSelectExternalSubtitle = { trackIndex ->
             itemState.appliedSubDisambiguation = true
             itemState.pickedLocalSub = null
-            if (isUsingMpv && !isOffline && !isSmb && jellyfinSession != null) {
-                val currentJf = itemState.jfItem ?: initialItem.jellyfinItem
-                if (currentJf != null) {
-                    val subTrack = currentJf.subtitleStreams.firstOrNull { it.index == trackIndex }
-                    val subUrl = JellyfinClient.subtitleVttUrl(jellyfinSession, currentJf, trackIndex)
-                    itemState.mpvController?.addAndSelectExternalSubtitle(subUrl, subTrack?.displayTitle ?: "Subtitles")
-                }
+            val currentJf = itemState.jfItem ?: initialItem.jellyfinItem
+            val subTrack = currentJf?.subtitleStreams?.firstOrNull { it.index == trackIndex }
+            val subLabel = subTrack?.displayTitle ?: subTrack?.language?.uppercase() ?: "Subtitles"
+            if (isUsingMpv && !isOffline && !isSmb && jellyfinSession != null && currentJf != null) {
+                val subUrl = JellyfinClient.subtitleVttUrl(jellyfinSession, currentJf, trackIndex)
+                itemState.mpvController?.addAndSelectExternalSubtitle(subUrl, subLabel)
+            } else if (!isUsingMpv) {
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setIgnoredTextSelectionFlags(0)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .build()
             }
             itemState.selectedExternalSubIndex = trackIndex
-            val subTrack = (itemState.jfItem ?: initialItem.jellyfinItem)?.subtitleStreams?.firstOrNull { it.index == trackIndex }
             val chosenLang = subTrack?.language?.trim()?.takeIf { it.isNotBlank() }
             val chosenTitle = subTrack?.displayTitle?.trim()?.takeIf { it.isNotBlank() }
             if (activeSeriesTrackKey != null && (chosenLang != null || chosenTitle != null)) {
                 onSaveSeriesTrackMemory(activeSeriesTrackKey, null, null, chosenLang, chosenTitle)
             }
+            sessionState.toastLabel = "Subtitles: $subLabel"
             itemState.drawerTab = null
         },
         onUpdateSubtitleOffset = { itemState.subtitleOffsetMs = it },

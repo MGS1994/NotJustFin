@@ -150,6 +150,9 @@ class MpvPlayerController(
     @Volatile
     private var reachedEof = false
 
+    @Volatile
+    private var userManuallySelectedSub = false
+
     private var currentSurfaceView: SurfaceView? = null
 
     fun createSurfaceView(viewContext: Context): SurfaceView {
@@ -251,11 +254,18 @@ class MpvPlayerController(
         MPVLib.setOptionString("osd-level", "0")
         MPVLib.setOptionString("msg-level", "all=warn")
 
-        // Subtitles & ASS/SSA support (libass)
+        // Subtitles & ASS/SSA support (libass) with Android system font directory for reliable glyph rendering
         MPVLib.setOptionString("sub-auto", "no")
+        MPVLib.setOptionString("sub-visibility", "yes")
         MPVLib.setOptionString("sub-scale-by-window", "yes")
         MPVLib.setOptionString("embeddedfonts", "yes")
         MPVLib.setOptionString("sub-ass-vsfilter-aspect-compat", "yes")
+        if (File("/system/fonts").isDirectory) {
+            MPVLib.setOptionString("sub-fonts-dir", "/system/fonts")
+        }
+        resolveMpvFontName("bold_sans")?.let { fontFamily ->
+            MPVLib.setOptionString("sub-font", fontFamily)
+        }
     }
 
     private fun observeCorePropertiesLocked() {
@@ -294,6 +304,7 @@ class MpvPlayerController(
         pendingSeekApplied = false
         fileLoaded = false
         reachedEof = false
+        userManuallySelectedSub = externalSubtitles.isNotEmpty()
         synchronized(logLock) { recentErrorLogs.clear() }
 
         synchronized(mpvLock) {
@@ -495,23 +506,21 @@ class MpvPlayerController(
         }
         val scaledSize = (46.0 * prefs.subtitleSizeScale.coerceIn(0.75f, 1.6f)).toInt()
 
-        val (mpvFontName, mpvSubBold) = when (prefs.subtitleFontKey) {
-            "sans" -> "sans-serif" to "no"
-            "serif" -> "serif" to "no"
-            "mono" -> "monospace" to "no"
-            else -> "sans-serif" to "yes"
-        }
+        val mpvSubBold = prefs.subtitleFontKey == "bold_sans" || prefs.subtitleFontKey.isBlank()
+        val fontFamily = resolveMpvFontName(prefs.subtitleFontKey)
 
         runCatching { MPVLib.setPropertyString("sub-color", colorHex) }
         runCatching { MPVLib.setPropertyString("sub-back-color", backHex) }
         runCatching { MPVLib.setPropertyInt("sub-pos", subPos) }
         runCatching { MPVLib.setPropertyInt("sub-font-size", scaledSize) }
-        runCatching { MPVLib.setPropertyString("sub-font", mpvFontName) }
-        runCatching { MPVLib.setPropertyString("sub-bold", mpvSubBold) }
+        if (fontFamily != null) {
+            runCatching { MPVLib.setPropertyString("sub-font", fontFamily) }
+        }
+        runCatching { MPVLib.setPropertyString("sub-bold", if (mpvSubBold) "yes" else "no") }
         runCatching {
             MPVLib.setPropertyString(
                 "sub-ass-override",
-                if (prefs.preserveEmbeddedAssStyles) "no" else "force"
+                if (prefs.preserveEmbeddedAssStyles) "no" else "strip"
             )
         }
         // Dialogue boost via MPV native software volume (100%..200%, avoids lavfi since FFmpeg disables filters)
@@ -554,14 +563,17 @@ class MpvPlayerController(
     }
 
     fun selectSubtitleTrack(trackId: Int) {
+        userManuallySelectedSub = true
         synchronized(mpvLock) {
             if (!initialized || destroyed) return
+            runCatching { MPVLib.setPropertyString("sub-visibility", "yes") }
             runCatching { MPVLib.setPropertyInt("sid", trackId) }
             refreshTracksAndTelemetryLocked()
         }
     }
 
     fun disableSubtitles() {
+        userManuallySelectedSub = true
         synchronized(mpvLock) {
             if (!initialized || destroyed) return
             runCatching { MPVLib.setPropertyString("sid", "no") }
@@ -570,8 +582,10 @@ class MpvPlayerController(
     }
 
     fun addAndSelectExternalSubtitle(urlOrPath: String, title: String) {
+        userManuallySelectedSub = true
         synchronized(mpvLock) {
             if (!initialized || destroyed) return
+            runCatching { MPVLib.setPropertyString("sub-visibility", "yes") }
             runCatching {
                 MPVLib.command(arrayOf("sub-add", urlOrPath, "select", title))
             }
@@ -846,11 +860,12 @@ class MpvPlayerController(
                     if (!initialized || destroyed) return
                     // Attach any sideloaded SMB/offline subtitles
                     val subs = pendingExternalSubs
+                    runCatching { MPVLib.setPropertyString("sub-visibility", "yes") }
                     subs.forEachIndexed { idx, (path, label) ->
-                        val mode = if (idx == 0 && pendingPrefs.preferredSubtitleLanguage != "off") "select" else "auto"
+                        val mode = if (idx == 0 && (pendingPrefs.preferredSubtitleLanguage != "off" || userManuallySelectedSub)) "select" else "auto"
                         runCatching { MPVLib.command(arrayOf("sub-add", path, mode, label)) }
                     }
-                    if (pendingPrefs.preferredSubtitleLanguage == "off" && subs.isEmpty()) {
+                    if (!userManuallySelectedSub && pendingPrefs.preferredSubtitleLanguage == "off" && subs.isEmpty()) {
                         runCatching { MPVLib.setPropertyString("sid", "no") }
                     }
                     if (pendingStartPosMs > 2_000L && !pendingSeekApplied) {
@@ -1181,6 +1196,26 @@ class MpvPlayerController(
             }
             val mode = if (hwdec.isNotBlank() && hwdec != "no") "HW" else "SW"
             return "$base · MPV $mode"
+        }
+
+        private fun resolveFallbackAndroidFont(): String? {
+            val candidates = listOf(
+                "/system/fonts/Roboto-Regular.ttf",
+                "/system/fonts/Roboto-Medium.ttf",
+                "/system/fonts/NotoSans-Regular.ttf",
+                "/system/fonts/DroidSans.ttf"
+            )
+            return candidates.firstOrNull { File(it).isFile }
+        }
+
+        private fun resolveMpvFontName(fontKey: String): String? {
+            return when (fontKey) {
+                "serif" -> if (File("/system/fonts/NotoSerif-Regular.ttf").isFile) "Noto Serif" else "Droid Serif"
+                "mono" -> if (File("/system/fonts/DroidSansMono.ttf").isFile) "Droid Sans Mono" else "monospace"
+                else -> resolveFallbackAndroidFont()?.let {
+                    if (it.contains("Roboto", ignoreCase = true)) "Roboto" else "Noto Sans"
+                }
+            }
         }
 
         private fun formatMpvAudioCodec(rawCodec: String?, titleHint: String?): String {

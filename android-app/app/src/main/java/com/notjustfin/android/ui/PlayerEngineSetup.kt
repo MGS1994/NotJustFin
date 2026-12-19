@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.media.AudioManager
 import android.net.Uri
-import android.os.Looper
 import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
@@ -24,11 +23,8 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.text.TextOutput
-import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.extractor.DefaultExtractorsFactory
 import com.notjustfin.android.MainActivity
 import com.notjustfin.android.data.JellyfinClient
@@ -49,7 +45,7 @@ import com.notjustfin.android.player.ExternalPlayerLauncher
 import com.notjustfin.android.player.HdmiAudioCapabilitiesHelper
 import com.notjustfin.android.player.HdmiAudioCapabilitySummary
 import com.notjustfin.android.player.LanguageCatalog
-import com.notjustfin.android.player.OffsetTextRenderer
+import com.notjustfin.android.player.OffsetSubtitleParserFactory
 import com.notjustfin.android.player.PlaybackPersistenceCoordinator
 import com.notjustfin.android.player.PlayerEngineRouter
 import com.notjustfin.android.player.TvFrameRateMatcher
@@ -62,7 +58,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.ArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -400,21 +395,6 @@ internal fun buildPlayerExoInstance(
                 hdmiCaps = hdmiAudioSummary
             )
         }
-
-        override fun buildTextRenderers(
-            context: Context,
-            output: TextOutput,
-            outputLooper: Looper,
-            extensionRendererMode: Int,
-            out: ArrayList<Renderer>
-        ) {
-            val startIdx = out.size
-            super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, out)
-            for (i in startIdx until out.size) {
-                (out[i] as? TextRenderer)?.experimentalSetLegacyDecodingEnabled(true)
-                out[i] = OffsetTextRenderer(out[i]) { subtitleOffsetRef.get() }
-            }
-        }
     }
         .setMediaCodecSelector(DolbyVisionFallbackCodecSelector(fallbackDvToHevc))
         .setExtensionRendererMode(effectiveExtensionMode)
@@ -451,15 +431,17 @@ internal fun buildPlayerExoInstance(
 
     val okHttpFactory = OkHttpDataSource.Factory(streamingOkHttp)
         .setUserAgent("NotJustFin-Android")
-    @Suppress("DEPRECATION")
+    val subtitleParserFactory = OffsetSubtitleParserFactory { subtitleOffsetRef.get() }
     val extractorsFactory = DefaultExtractorsFactory()
         .setConstantBitrateSeekingEnabled(true)
-        .experimentalSetTextTrackTranscodingEnabled(false)
-    @Suppress("DEPRECATION")
+        .setSubtitleParserFactory(subtitleParserFactory)
+        .experimentalSetTextTrackTranscodingEnabled(true)
     val mediaSourceFactory = DefaultMediaSourceFactory(
         DefaultDataSource.Factory(context, okHttpFactory),
         extractorsFactory
-    ).experimentalParseSubtitlesDuringExtraction(false)
+    )
+        .setSubtitleParserFactory(subtitleParserFactory)
+        .experimentalParseSubtitlesDuringExtraction(true)
 
     val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
@@ -1067,6 +1049,8 @@ internal fun PlayerTrackDisambiguationEffects(
                     target.group?.let { grp ->
                         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                             .buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                            .setIgnoredTextSelectionFlags(0)
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                             .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, target.trackIndex))
                             .build()
