@@ -2,6 +2,10 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.36.0 (2026-12-19)
+
+- feat(player): improve subtitle rendering and player options (`e337ab4`)
+
 ## v0.35.0 (2026-12-18)
 
 - fix(ui/smb): improve TV focus handling and error resilience (`3407fda`)
