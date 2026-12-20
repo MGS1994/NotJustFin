@@ -62,6 +62,13 @@ data class CachedSmbSubtitle(
     val mimeType: String
 )
 
+data class SmbBackupCandidate(
+    val share: SmbShareConfig,
+    val relativePath: String,
+    val fileName: String,
+    val sizeBytes: Long
+)
+
 object SmbClientManager {
 
     data class PooledSmbShare(
@@ -478,5 +485,80 @@ object SmbClientManager {
             runCatching { client.close() }
         }
         results
+    }
+
+    /**
+     * Scans connected SMB share roots for `notjustfin-backup.json` (case-insensitive)
+     * so TV users can restore backups with one remote click.
+     */
+    suspend fun scanSharesForBackups(
+        shares: List<SmbShareConfig>,
+        targetFileName: String = "notjustfin-backup.json"
+    ): List<SmbBackupCandidate> = withContext(Dispatchers.IO) {
+        val candidates = mutableListOf<SmbBackupCandidate>()
+        for (share in shares) {
+            runCatching {
+                val client = createClient()
+                try {
+                    val connection = client.connect(share.host.trim(), share.port)
+                    connection.use { conn ->
+                        val session = conn.authenticate(buildAuth(share))
+                        session.use { sess ->
+                            val diskShare = sess.connectShare(share.shareName.trim()) as? DiskShare
+                                ?: return@runCatching
+                            diskShare.use { ds ->
+                                listDirectoryOnShare(ds, "")
+                                    .filter { !it.isDirectory && it.name.equals(targetFileName, ignoreCase = true) }
+                                    .forEach { entry ->
+                                        candidates.add(
+                                            SmbBackupCandidate(
+                                                share = share,
+                                                relativePath = entry.relativePath,
+                                                fileName = entry.name,
+                                                sizeBytes = entry.sizeBytes
+                                            )
+                                        )
+                                    }
+                            }
+                        }
+                    }
+                } finally {
+                    runCatching { client.close() }
+                }
+            }
+        }
+        candidates
+    }
+
+    /**
+     * Safely reads a small UTF-8/BOM text file (such as `notjustfin-backup.json`) from an SMB share.
+     */
+    suspend fun readTextFile(
+        share: SmbShareConfig,
+        relativePath: String,
+        maxBytes: Int = 8 * 1024 * 1024
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safePath = sanitizeRelativePath(relativePath)
+            require(safePath.isNotBlank()) { "Backup file path is empty." }
+            val client = createClient()
+            try {
+                val connection = client.connect(share.host.trim(), share.port)
+                connection.use { conn ->
+                    val session = conn.authenticate(buildAuth(share))
+                    session.use { sess ->
+                        val diskShare = sess.connectShare(share.shareName.trim()) as? DiskShare
+                            ?: error("SMB share '${share.shareName}' is not accessible.")
+                        diskShare.use { ds ->
+                            val rawBytes = readSmallFileOnShare(ds, safePath, maxBytes = maxBytes)
+                                ?: error("Could not read '$safePath' (file missing, empty, or exceeds ${maxBytes / (1024 * 1024)} MB).")
+                            String(normalizeSubtitleBytes(rawBytes), Charsets.UTF_8)
+                        }
+                    }
+                }
+            } finally {
+                runCatching { client.close() }
+            }
+        }
     }
 }

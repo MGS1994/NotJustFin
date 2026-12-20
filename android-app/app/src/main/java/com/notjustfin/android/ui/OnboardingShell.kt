@@ -109,7 +109,7 @@ internal fun OnboardingWizardShell(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 40.dp, vertical = 28.dp),
+                    .padding(horizontal = 44.dp, vertical = 32.dp),
                 horizontalArrangement = Arrangement.spacedBy(28.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

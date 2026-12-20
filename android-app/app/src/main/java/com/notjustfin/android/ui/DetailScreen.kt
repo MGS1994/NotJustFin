@@ -11,6 +11,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -598,6 +601,7 @@ internal fun DetailScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DetailTvLayout(
     item: UnifiedMediaItem,
@@ -635,32 +639,19 @@ private fun DetailTvLayout(
     onSelectItem: (UnifiedMediaItem) -> Unit
 ) {
     val horizontalPad = 42.dp
+    val listState = rememberLazyListState()
     var focusedEpisode by remember(initialItemId) { mutableStateOf<UnifiedMediaItem?>(null) }
 
     val playFocus = remember { FocusRequester() }
-    val startOverFocus = remember { FocusRequester() }
-    val myListFocus = remember { FocusRequester() }
-    val watchedFocus = remember { FocusRequester() }
-    val watchTogetherFocus = remember { FocusRequester() }
-    val externalFocus = remember { FocusRequester() }
-    val fixMatchFocus = remember { FocusRequester() }
-    val backFocus = remember { FocusRequester() }
     val firstSeasonFocus = remember { FocusRequester() }
     val firstEpisodeFocus = remember { FocusRequester() }
     val retryEpisodesFocus = remember { FocusRequester() }
     val firstCastFocus = remember { FocusRequester() }
 
     LaunchedEffect(initialItemId) {
+        runCatching { listState.scrollToItem(0) }
         delay(90)
         runCatching { playFocus.requestFocus() }
-    }
-
-    val actionDownTarget = when {
-        item.type == "Series" && seasons.size > 1 -> firstSeasonFocus
-        item.type == "Series" && episodes.isNotEmpty() -> firstEpisodeFocus
-        item.type == "Series" && episodesError != null -> retryEpisodesFocus
-        cast.isNotEmpty() -> firstCastFocus
-        else -> FocusRequester.Default
     }
 
     val heroBackdropUrl = focusedEpisode?.backdropUrl?.takeIf { it.isNotBlank() }
@@ -715,8 +706,9 @@ private fun DetailTvLayout(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 26.dp, bottom = 52.dp)
+            contentPadding = PaddingValues(top = 34.dp, bottom = 52.dp)
         ) {
             item {
                 Column(
@@ -762,7 +754,7 @@ private fun DetailTvLayout(
                         }
                     }
 
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
 
                     Text(
                         text = item.name,
@@ -770,7 +762,7 @@ private fun DetailTvLayout(
                         color = TextPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(0.64f)
+                        modifier = Modifier.fillMaxWidth(0.82f)
                     )
 
                     if (meta.isNotBlank()) {
@@ -781,7 +773,7 @@ private fun DetailTvLayout(
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 5.dp)
+                            modifier = Modifier.padding(top = 4.dp)
                         )
                     }
 
@@ -790,174 +782,108 @@ private fun DetailTvLayout(
                             text = item.overview!!,
                             color = TextPrimary.copy(alpha = 0.85f),
                             fontSize = 13.5.sp,
-                            lineHeight = 19.sp,
-                            maxLines = 3,
+                            lineHeight = 18.sp,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
-                                .fillMaxWidth(0.62f)
-                                .padding(top = 8.dp)
+                                .fillMaxWidth(0.76f)
+                                .padding(top = 6.dp)
+                        )
+                    }
+                }
+            }
+
+            item {
+                Spacer(Modifier.height(14.dp))
+
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPad),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ExpressiveFocusButton(
+                        text = playButtonLabel,
+                        icon = Icons.Default.PlayArrow,
+                        primary = true,
+                        onFocused = { focusedEpisode = null },
+                        onClick = onTriggerPrimaryPlay,
+                        modifier = Modifier.focusRequester(playFocus)
+                    )
+
+                    if (canStartOver) {
+                        ExpressiveFocusButton(
+                            text = "Start Over",
+                            icon = Icons.Default.Replay,
+                            primary = false,
+                            onFocused = { focusedEpisode = null },
+                            onClick = onTriggerStartOver
                         )
                     }
 
-                    Spacer(Modifier.height(18.dp))
+                    ExpressiveFocusButton(
+                        text = if (isFavorite) "In My List" else "My List",
+                        icon = if (isFavorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                        primary = false,
+                        onFocused = { focusedEpisode = null },
+                        onClick = onToggleFavorite
+                    )
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                    val watchTogetherTarget = if (item.type == "Series") {
+                        episodes.firstOrNull { !it.isPlayed } ?: episodes.firstOrNull()
+                    } else {
+                        item
+                    }
+                    val showWatchTogether = canUseSyncPlay &&
+                        item.origin == MediaOrigin.JELLYFIN &&
+                        onWatchTogether != null &&
+                        watchTogetherTarget != null
+
+                    ExpressiveFocusButton(
+                        text = if (isPlayed) "Unwatched" else "Watched",
+                        icon = if (isPlayed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        primary = false,
+                        onFocused = { focusedEpisode = null },
+                        onClick = onToggleWatched
+                    )
+
+                    if (showWatchTogether) {
                         ExpressiveFocusButton(
-                            text = playButtonLabel,
-                            icon = Icons.Default.PlayArrow,
-                            primary = true,
-                            onFocused = { focusedEpisode = null },
-                            onClick = onTriggerPrimaryPlay,
-                            modifier = Modifier
-                                .focusRequester(playFocus)
-                                .focusProperties {
-                                    right = if (canStartOver) startOverFocus else myListFocus
-                                    down = actionDownTarget
-                                }
-                        )
-
-                        if (canStartOver) {
-                            ExpressiveFocusButton(
-                                text = "Start Over",
-                                icon = Icons.Default.Replay,
-                                primary = false,
-                                onFocused = { focusedEpisode = null },
-                                onClick = onTriggerStartOver,
-                                modifier = Modifier
-                                    .focusRequester(startOverFocus)
-                                    .focusProperties {
-                                        left = playFocus
-                                        right = myListFocus
-                                        down = actionDownTarget
-                                    }
-                            )
-                        }
-
-                        ExpressiveFocusButton(
-                            text = if (isFavorite) "In My List" else "My List",
-                            icon = if (isFavorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            text = if (!syncPlayGroupName.isNullOrBlank()) "Watch Together · $syncPlayGroupName" else "Watch Together",
+                            icon = Icons.Default.Groups,
                             primary = false,
                             onFocused = { focusedEpisode = null },
-                            onClick = onToggleFavorite,
-                            modifier = Modifier
-                                .focusRequester(myListFocus)
-                                .focusProperties {
-                                    left = if (canStartOver) startOverFocus else playFocus
-                                    right = watchedFocus
-                                    down = actionDownTarget
-                                }
-                        )
-
-                        val watchTogetherTarget = if (item.type == "Series") {
-                            episodes.firstOrNull { !it.isPlayed } ?: episodes.firstOrNull()
-                        } else {
-                            item
-                        }
-                        val showWatchTogether = canUseSyncPlay &&
-                            item.origin == MediaOrigin.JELLYFIN &&
-                            onWatchTogether != null &&
-                            watchTogetherTarget != null
-
-                        ExpressiveFocusButton(
-                            text = if (isPlayed) "Unwatched" else "Watched",
-                            icon = if (isPlayed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            primary = false,
-                            onFocused = { focusedEpisode = null },
-                            onClick = onToggleWatched,
-                            modifier = Modifier
-                                .focusRequester(watchedFocus)
-                                .focusProperties {
-                                    left = myListFocus
-                                    right = when {
-                                        showWatchTogether -> watchTogetherFocus
-                                        canOpenExternal -> externalFocus
-                                        isSmb -> fixMatchFocus
-                                        else -> backFocus
-                                    }
-                                    down = actionDownTarget
-                                }
-                        )
-
-                        if (showWatchTogether) {
-                            ExpressiveFocusButton(
-                                text = if (!syncPlayGroupName.isNullOrBlank()) "Watch Together · $syncPlayGroupName" else "Watch Together",
-                                icon = Icons.Default.Groups,
-                                primary = false,
-                                onFocused = { focusedEpisode = null },
-                                onClick = { watchTogetherTarget?.let { onWatchTogether?.invoke(it) } },
-                                modifier = Modifier
-                                    .focusRequester(watchTogetherFocus)
-                                    .focusProperties {
-                                        left = watchedFocus
-                                        right = when {
-                                            canOpenExternal -> externalFocus
-                                            isSmb -> fixMatchFocus
-                                            else -> backFocus
-                                        }
-                                        down = actionDownTarget
-                                    }
-                            )
-                        }
-
-                        ExpressiveFocusButton(
-                            text = "External",
-                            icon = Icons.AutoMirrored.Filled.OpenInNew,
-                            enabled = canOpenExternal,
-                            primary = false,
-                            onFocused = { focusedEpisode = null },
-                            onClick = onTriggerExternalPlayer,
-                            modifier = Modifier
-                                .focusRequester(externalFocus)
-                                .focusProperties {
-                                    left = if (showWatchTogether) watchTogetherFocus else watchedFocus
-                                    right = if (isSmb) fixMatchFocus else backFocus
-                                    down = actionDownTarget
-                                }
-                        )
-
-                        if (isSmb) {
-                            ExpressiveFocusButton(
-                                text = "Fix Match",
-                                icon = Icons.Default.AutoFixHigh,
-                                primary = false,
-                                onFocused = { focusedEpisode = null },
-                                onClick = onShowFixMatch,
-                                modifier = Modifier
-                                    .focusRequester(fixMatchFocus)
-                                    .focusProperties {
-                                        left = when {
-                                            canOpenExternal -> externalFocus
-                                            showWatchTogether -> watchTogetherFocus
-                                            else -> watchedFocus
-                                        }
-                                        right = backFocus
-                                        down = actionDownTarget
-                                    }
-                            )
-                        }
-
-                        ExpressiveFocusButton(
-                            text = "Back",
-                            icon = Icons.AutoMirrored.Filled.ArrowBack,
-                            primary = false,
-                            onFocused = { focusedEpisode = null },
-                            onClick = onBack,
-                            modifier = Modifier
-                                .focusRequester(backFocus)
-                                .focusProperties {
-                                    left = when {
-                                        isSmb -> fixMatchFocus
-                                        canOpenExternal -> externalFocus
-                                        showWatchTogether -> watchTogetherFocus
-                                        else -> watchedFocus
-                                    }
-                                    down = actionDownTarget
-                                }
+                            onClick = { watchTogetherTarget?.let { onWatchTogether?.invoke(it) } }
                         )
                     }
+
+                    ExpressiveFocusButton(
+                        text = "External",
+                        icon = Icons.AutoMirrored.Filled.OpenInNew,
+                        enabled = canOpenExternal,
+                        primary = false,
+                        onFocused = { focusedEpisode = null },
+                        onClick = onTriggerExternalPlayer
+                    )
+
+                    if (isSmb) {
+                        ExpressiveFocusButton(
+                            text = "Fix Match",
+                            icon = Icons.Default.AutoFixHigh,
+                            primary = false,
+                            onFocused = { focusedEpisode = null },
+                            onClick = onShowFixMatch
+                        )
+                    }
+
+                    ExpressiveFocusButton(
+                        text = "Back",
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        primary = false,
+                        onFocused = { focusedEpisode = null },
+                        onClick = onBack
+                    )
                 }
             }
 

@@ -42,6 +42,8 @@ _Latest update: feat(player): improve subtitle rendering and player options. See
 - **Encrypted Credential Storage (AES-256-GCM)**: Jellyfin access tokens, multi-profile sessions, and SMB share passwords are stored locally on-device using AndroidX `EncryptedSharedPreferences` backed by AES-256-GCM hardware/keystore encryption.
 - **Local On-Device SMB Catalog**: Scraped SMB metadata, cached folder artwork, and local resume/watched/favorites state live exclusively in an on-device SQLite database. When scraping SMB folders without local `.nfo` or poster files, NotJustFin queries free public read-only catalog endpoints (**Cinemeta**, **TVMaze**, **IMDb Suggest**, and **Wikipedia**) using only the parsed movie or series title—no API keys or accounts required.
 
+See the full [Privacy Policy](PRIVACY_POLICY.md) for complete details.
+
 ---
 
 ## Requirements & Source Modes

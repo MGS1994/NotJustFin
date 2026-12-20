@@ -1216,7 +1216,8 @@ private fun DrawerEpisodeCard(
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
                         )
                     }
-                } else if (!runtimeMin.isNullOrBlank()) {
+                }
+                if (!runtimeMin.isNullOrBlank()) {
                     Text(
                         text = "· $runtimeMin",
                         color = metaColor,

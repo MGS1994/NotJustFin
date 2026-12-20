@@ -278,6 +278,15 @@ object SmbPruneDiff {
  * Portable JSON backup envelope for migrating SMB shares, folders, watch history,
  * per-series track memory, and playback preferences across devices with zero cloud servers.
  */
+data class BackupJellyfinServer(
+    val serverUrl: String = "",
+    val serverName: String = "Jellyfin",
+    val username: String = "",
+    val userId: String = "",
+    val accessToken: String = "",
+    val deviceId: String = ""
+)
+
 data class NotJustFinBackupPayload(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val app: String = "NotJustFin",
@@ -287,7 +296,8 @@ data class NotJustFinBackupPayload(
     val seriesTrackPreferences: Map<String, SeriesTrackPreference> = emptyMap(),
     val smbShares: List<SmbShareConfig> = emptyList(),
     val indexedFolders: List<IndexedSmbFolder> = emptyList(),
-    val smbMediaRecords: List<SmbMediaRecord> = emptyList()
+    val smbMediaRecords: List<SmbMediaRecord> = emptyList(),
+    val jellyfinServers: List<BackupJellyfinServer> = emptyList()
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
@@ -298,7 +308,8 @@ data class NotJustFinBackupImportSummary(
     val sharesRestored: Int,
     val foldersRestored: Int,
     val mediaRecordsRestored: Int,
-    val seriesTrackPrefsRestored: Int
+    val seriesTrackPrefsRestored: Int,
+    val jellyfinServersRestored: Int = 0
 )
 
 object NotJustFinBackupCodec {
@@ -311,12 +322,18 @@ object NotJustFinBackupCodec {
         smbShares: List<SmbShareConfig>,
         indexedFolders: List<IndexedSmbFolder>,
         smbMediaRecords: List<SmbMediaRecord>,
-        includeSmbPasswords: Boolean
+        includeSmbPasswords: Boolean,
+        jellyfinServers: List<BackupJellyfinServer> = emptyList()
     ): String {
         val sanitizedShares = if (includeSmbPasswords) {
             smbShares
         } else {
             smbShares.map { it.copy(password = "") }
+        }
+        val sanitizedJellyfin = if (includeSmbPasswords) {
+            jellyfinServers
+        } else {
+            jellyfinServers.map { it.copy(accessToken = "") }
         }
         val payload = NotJustFinBackupPayload(
             schemaVersion = NotJustFinBackupPayload.CURRENT_SCHEMA_VERSION,
@@ -326,7 +343,8 @@ object NotJustFinBackupCodec {
             seriesTrackPreferences = seriesTrackPreferences,
             smbShares = sanitizedShares,
             indexedFolders = indexedFolders,
-            smbMediaRecords = smbMediaRecords
+            smbMediaRecords = smbMediaRecords,
+            jellyfinServers = sanitizedJellyfin
         )
         return gson.toJson(payload)
     }
@@ -365,6 +383,18 @@ object NotJustFinBackupCodec {
             audioPassthroughMode = (rawPrefs.audioPassthroughMode as String?).orEmpty().ifBlank { "auto" },
             playerEngineMode = (rawPrefs.playerEngineMode as String?).orEmpty().ifBlank { "auto" }
         )
+        val safeJellyfin = ((parsed.jellyfinServers as List<BackupJellyfinServer>?) ?: emptyList())
+            .filter { (it.serverUrl as String?).orEmpty().isNotBlank() }
+            .map {
+                it.copy(
+                    serverUrl = (it.serverUrl as String?).orEmpty().trim(),
+                    serverName = (it.serverName as String?).orEmpty().ifBlank { "Jellyfin" },
+                    username = (it.username as String?).orEmpty().trim(),
+                    userId = (it.userId as String?).orEmpty().trim(),
+                    accessToken = (it.accessToken as String?).orEmpty(),
+                    deviceId = (it.deviceId as String?).orEmpty().trim()
+                )
+            }
         return parsed.copy(
             app = rawApp ?: "NotJustFin",
             schemaVersion = rawVersion,
@@ -372,7 +402,8 @@ object NotJustFinBackupCodec {
             seriesTrackPreferences = (parsed.seriesTrackPreferences as Map<String, SeriesTrackPreference>?) ?: emptyMap(),
             smbShares = (parsed.smbShares as List<SmbShareConfig>?) ?: emptyList(),
             indexedFolders = (parsed.indexedFolders as List<IndexedSmbFolder>?) ?: emptyList(),
-            smbMediaRecords = (parsed.smbMediaRecords as List<SmbMediaRecord>?) ?: emptyList()
+            smbMediaRecords = (parsed.smbMediaRecords as List<SmbMediaRecord>?) ?: emptyList(),
+            jellyfinServers = safeJellyfin
         )
     }
 }

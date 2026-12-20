@@ -18,13 +18,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SettingsBackupRestore
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
@@ -41,9 +46,12 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,8 +68,12 @@ import com.notjustfin.android.data.InstallLaunchStatus
 import com.notjustfin.android.data.OfflineDownloadManager
 import com.notjustfin.android.data.PlaybackPreferences
 import com.notjustfin.android.data.ServerSession
+import com.notjustfin.android.data.SmbShareConfig
 import com.notjustfin.android.data.UpdateDownloadProgress
 import com.notjustfin.android.smb.OfflineDownloadRecord
+import com.notjustfin.android.smb.SmbBackupCandidate
+import com.notjustfin.android.smb.SmbClientManager
+import com.notjustfin.android.smb.SmbRemoteEntry
 import com.notjustfin.android.ui.theme.CarbonElevated
 import com.notjustfin.android.ui.theme.CarbonSurface
 import com.notjustfin.android.ui.theme.CinemaAmber
@@ -72,6 +84,8 @@ import com.notjustfin.android.ui.theme.ObsidianBg
 import com.notjustfin.android.ui.theme.TextMuted
 import com.notjustfin.android.ui.theme.TextPrimary
 import com.notjustfin.android.ui.theme.TextSecondary
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun SourcesAndAccountDialog(
@@ -96,6 +110,7 @@ internal fun SourcesAndAccountDialog(
     backupStatusMessage: String? = null,
     onExportBackup: ((includeSmbPasswords: Boolean) -> Unit)? = null,
     onImportBackup: (() -> Unit)? = null,
+    onImportBackupFromSmb: (() -> Unit)? = null,
     syncPlayGroupName: String? = null,
     scrobbleSummary: String = "Off (Optional)",
     onOpenFileOrUrl: (() -> Unit)? = null,
@@ -473,7 +488,7 @@ internal fun SourcesAndAccountDialog(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = backupStatusMessage ?: "SMB shares, watch history, track memory & preferences",
+                                        text = backupStatusMessage ?: "Jellyfin servers, SMB shares, watch history & preferences",
                                         color = if (backupStatusMessage != null) ElectricCyan else TextSecondary,
                                         fontSize = 11.sp,
                                         maxLines = 2,
@@ -481,14 +496,14 @@ internal fun SourcesAndAccountDialog(
                                     )
                                 }
                             }
-                            if (smbShareCount > 0) {
+                            if (smbShareCount > 0 || savedSessions.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Include SMB passwords in export",
+                                        text = "Include SMB passwords & server tokens",
                                         color = TextSecondary,
                                         fontSize = 11.5.sp
                                     )
@@ -543,6 +558,36 @@ internal fun SourcesAndAccountDialog(
                                         Text(
                                             text = "Import JSON",
                                             color = TextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            if (onImportBackupFromSmb != null) {
+                                Surface(
+                                    color = CarbonSurface,
+                                    shape = RoundedCornerShape(9.dp),
+                                    border = BorderStroke(1.dp, CinemaAmber.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .bouncyClickable(focusShape = RoundedCornerShape(9.dp), onClick = onImportBackupFromSmb)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(vertical = 9.dp, horizontal = 12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Storage,
+                                            contentDescription = null,
+                                            tint = CinemaAmber,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(
+                                            text = "Import from SMB Share (TV-Friendly)",
+                                            color = CinemaAmber,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -769,6 +814,391 @@ internal fun AppUpdateDialog(
                     )
                 }
             }
+        }
+    )
+}
+
+@Composable
+internal fun SmbBackupImportDialog(
+    smbShares: List<SmbShareConfig>,
+    onImportJson: suspend (String) -> Result<String>,
+    onOpenFolders: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var scanTick by remember { mutableIntStateOf(0) }
+    var scanning by remember { mutableStateOf(false) }
+    var detectedBackups by remember { mutableStateOf<List<SmbBackupCandidate>>(emptyList()) }
+
+    var browsingShare by remember { mutableStateOf<SmbShareConfig?>(null) }
+    var browsePath by remember { mutableStateOf("") }
+    var browseEntries by remember { mutableStateOf<List<SmbRemoteEntry>>(emptyList()) }
+    var loadingDir by remember { mutableStateOf(false) }
+
+    var importing by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(smbShares, scanTick) {
+        if (smbShares.isEmpty()) {
+            detectedBackups = emptyList()
+            scanning = false
+            return@LaunchedEffect
+        }
+        scanning = true
+        errorText = null
+        detectedBackups = runCatching {
+            SmbClientManager.scanSharesForBackups(smbShares)
+        }.getOrDefault(emptyList())
+        scanning = false
+    }
+
+    LaunchedEffect(browsingShare?.id, browsePath) {
+        val share = browsingShare ?: return@LaunchedEffect
+        loadingDir = true
+        errorText = null
+        runCatching { SmbClientManager.listDirectory(share, browsePath) }
+            .onSuccess { entries ->
+                browseEntries = entries.filter { it.isDirectory || it.extension == "json" }
+            }
+            .onFailure { err ->
+                if (err is CancellationException) throw err
+                browseEntries = emptyList()
+                errorText = err.message ?: "Unable to list SMB folder."
+            }
+        loadingDir = false
+    }
+
+    fun triggerImport(share: SmbShareConfig, relativePath: String, fileName: String) {
+        if (importing) return
+        scope.launch {
+            importing = true
+            errorText = null
+            statusText = "Reading $fileName from ${share.displayName}..."
+            val textRes = SmbClientManager.readTextFile(share, relativePath)
+            textRes.onSuccess { rawJson ->
+                val importRes = onImportJson(rawJson)
+                importRes.onSuccess { summary ->
+                    statusText = summary
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    statusText = null
+                    errorText = "Import failed: ${err.message ?: "invalid backup file"}"
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                statusText = null
+                errorText = err.message ?: "Failed to read backup file from SMB share."
+            }
+            importing = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!importing) onDismiss() },
+        containerColor = CarbonSurface,
+        shape = RoundedCornerShape(22.dp),
+        title = {
+            Text(
+                text = browsingShare?.let { "Browse: ${it.displayName}" } ?: "Restore Backup from SMB",
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (statusText != null) {
+                    Surface(
+                        color = ExpressiveIndigoContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = statusText!!,
+                            color = ElectricCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                        )
+                    }
+                }
+                if (errorText != null) {
+                    Surface(
+                        color = Color(0x29EF4444),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Color(0x66F87171)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = errorText!!,
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                        )
+                    }
+                }
+
+                if (smbShares.isEmpty()) {
+                    Text(
+                        text = "No SMB shares connected yet. Connect a NAS or PC share in Folders, place notjustfin-backup.json inside it, and return here to restore with one click.",
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp
+                    )
+                } else if (browsingShare != null) {
+                    val share = browsingShare!!
+                    val pathLabel = "/${share.shareName}" + if (browsePath.isNotBlank()) "/${browsePath.replace('\\', '/')}" else ""
+                    Text(
+                        text = pathLabel,
+                        color = TextSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        color = CarbonElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bouncyClickable(enabled = !importing, focusShape = RoundedCornerShape(10.dp)) {
+                                if (browsePath.isBlank()) {
+                                    browsingShare = null
+                                } else {
+                                    browsePath = SmbClientManager.parentPath(browsePath)
+                                }
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = null,
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (browsePath.isBlank()) "Back to share list" else "Up one folder",
+                                color = TextPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    if (loadingDir) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = ElectricCyan, modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                        }
+                    } else if (browseEntries.isEmpty()) {
+                        Text(
+                            text = "No subfolders or .json backup files in this folder.",
+                            color = TextMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    } else {
+                        browseEntries.forEach { entry ->
+                            val isBackupMatch = !entry.isDirectory && entry.name.equals("notjustfin-backup.json", ignoreCase = true)
+                            Surface(
+                                color = if (isBackupMatch) ExpressiveIndigoContainer else CarbonElevated,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (isBackupMatch) ElectricCyan.copy(alpha = 0.6f) else HairlineBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bouncyClickable(enabled = !importing, focusShape = RoundedCornerShape(10.dp)) {
+                                        if (entry.isDirectory) {
+                                            browsePath = entry.relativePath
+                                        } else {
+                                            triggerImport(share, entry.relativePath, entry.name)
+                                        }
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Description,
+                                        contentDescription = null,
+                                        tint = if (isBackupMatch) ElectricCyan else if (entry.isDirectory) CinemaAmber else TextPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(9.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.name,
+                                            color = if (isBackupMatch) ElectricCyan else TextPrimary,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val detail = if (entry.isDirectory) "Folder" else "${(entry.sizeBytes / 1024L).coerceAtLeast(1L)} KB · Tap to restore"
+                                        Text(text = detail, color = TextSecondary, fontSize = 10.5.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "AUTO-DETECTED BACKUPS",
+                        color = TextMuted,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp
+                    )
+                    if (scanning) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        ) {
+                            CircularProgressIndicator(color = ElectricCyan, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Scanning connected share roots for notjustfin-backup.json...", color = TextSecondary, fontSize = 12.sp)
+                        }
+                    } else if (detectedBackups.isEmpty()) {
+                        Text(
+                            text = "No notjustfin-backup.json found at the root of your connected shares. Browse a share below to select it from a subfolder.",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    } else {
+                        detectedBackups.forEach { candidate ->
+                            Surface(
+                                color = ExpressiveIndigoContainer,
+                                shape = RoundedCornerShape(11.dp),
+                                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bouncyClickable(enabled = !importing, focusShape = RoundedCornerShape(11.dp)) {
+                                        triggerImport(candidate.share, candidate.relativePath, candidate.fileName)
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Description,
+                                        contentDescription = null,
+                                        tint = ElectricCyan,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(9.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = candidate.fileName,
+                                            color = ElectricCyan,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${candidate.share.displayName} (/${candidate.share.shareName}) · ${(candidate.sizeBytes / 1024L).coerceAtLeast(1L)} KB",
+                                            color = TextSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "BROWSE CONNECTED SHARES",
+                        color = TextMuted,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp
+                    )
+                    smbShares.forEach { share ->
+                        Surface(
+                            color = CarbonElevated,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, HairlineBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bouncyClickable(enabled = !importing, focusShape = RoundedCornerShape(10.dp)) {
+                                    browsePath = ""
+                                    browsingShare = share
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Storage,
+                                    contentDescription = null,
+                                    tint = CinemaAmber,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(9.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = share.displayName,
+                                        color = TextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${share.host}/${share.shareName}",
+                                        color = TextSecondary,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (smbShares.isEmpty()) {
+                ExpressiveFocusButton(
+                    text = "Open Folders",
+                    primary = true,
+                    onClick = onOpenFolders
+                )
+            } else if (browsingShare == null) {
+                ExpressiveFocusButton(
+                    text = if (scanning) "Scanning..." else "Rescan",
+                    icon = Icons.Default.Refresh,
+                    enabled = !scanning && !importing,
+                    primary = true,
+                    onClick = { scanTick++ }
+                )
+            }
+        },
+        dismissButton = {
+            ExpressiveFocusButton(
+                text = "Close",
+                enabled = !importing,
+                primary = false,
+                onClick = onDismiss
+            )
         }
     )
 }

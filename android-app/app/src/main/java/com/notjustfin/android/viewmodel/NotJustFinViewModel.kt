@@ -20,6 +20,7 @@ import com.notjustfin.android.data.OfflineDownloadManager
 import com.notjustfin.android.data.PersonInfo
 import com.notjustfin.android.data.PlaybackPreferences
 import com.notjustfin.android.data.PlaybackProgressPayload
+import com.notjustfin.android.data.BackupJellyfinServer
 import com.notjustfin.android.data.NotJustFinBackupCodec
 import com.notjustfin.android.data.NotJustFinBackupImportSummary
 import com.notjustfin.android.data.ScrobbleManager
@@ -1751,13 +1752,24 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
     // --- Local JSON Backup & Restore ---
 
     suspend fun exportBackupJson(includeSmbPasswords: Boolean): String = withContext(Dispatchers.IO) {
+        val jellyfinServers = sessionManager.loadSavedSessions().map { s ->
+            BackupJellyfinServer(
+                serverUrl = s.serverUrl,
+                serverName = s.serverName,
+                username = s.username,
+                userId = s.userId,
+                accessToken = if (includeSmbPasswords) s.accessToken else "",
+                deviceId = if (includeSmbPasswords) s.deviceId else ""
+            )
+        }
         NotJustFinBackupCodec.encode(
             playbackPreferences = _uiState.value.playbackPreferences,
             seriesTrackPreferences = sessionManager.loadSeriesTrackPreferences(),
             smbShares = sessionManager.loadSmbShares(),
             indexedFolders = smbDb.getIndexedFolders(),
             smbMediaRecords = smbDb.getAllMediaItems(),
-            includeSmbPasswords = includeSmbPasswords
+            includeSmbPasswords = includeSmbPasswords,
+            jellyfinServers = jellyfinServers
         )
     }
 
@@ -1771,6 +1783,33 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                 val mergedTracks = sessionManager.loadSeriesTrackPreferences().toMutableMap()
                 mergedTracks.putAll(payload.seriesTrackPreferences)
                 sessionManager.saveSeriesTrackPreferences(mergedTracks)
+            }
+
+            // Restore Jellyfin server sessions (when tokens are included) or prefill last server hints
+            val defaultDeviceId = sessionManager.getOrCreateDeviceId()
+            val fullJellyfinSessions = payload.jellyfinServers.mapNotNull { entry ->
+                if (entry.serverUrl.isBlank() || entry.userId.isBlank() || entry.accessToken.isBlank()) {
+                    null
+                } else {
+                    ServerSession(
+                        serverUrl = entry.serverUrl,
+                        serverName = entry.serverName.ifBlank { "Jellyfin" },
+                        userId = entry.userId,
+                        username = entry.username.ifBlank { "User" },
+                        accessToken = entry.accessToken,
+                        deviceId = entry.deviceId.ifBlank { defaultDeviceId }
+                    )
+                }
+            }
+            val updatedSessions = if (fullJellyfinSessions.isNotEmpty()) {
+                sessionManager.saveRestoredSessions(fullJellyfinSessions)
+            } else {
+                sessionManager.loadSavedSessions()
+            }
+            payload.jellyfinServers.firstOrNull()?.let { hint ->
+                if (hint.serverUrl.isNotBlank()) {
+                    sessionManager.saveLastServerHints(hint.serverUrl, hint.username)
+                }
             }
 
             // Merge SMB shares preserving local share IDs (when host+share match) and remapping folder/record IDs
@@ -1794,10 +1833,13 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             val updatedFolders = smbDb.getIndexedFolders()
+            val currentActiveSession = sessionManager.loadSession()
             withContext(Dispatchers.Main) {
                 _uiState.update { state ->
                     state.copy(
                         playbackPreferences = payload.playbackPreferences,
+                        savedSessions = updatedSessions,
+                        session = state.session ?: currentActiveSession,
                         smbShares = mergeResult.mergedShares,
                         indexedFolders = updatedFolders,
                         smbSetupDismissed = state.smbSetupDismissed || mergeResult.mergedShares.isNotEmpty()
@@ -1810,7 +1852,8 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                 sharesRestored = payload.smbShares.size,
                 foldersRestored = mergeResult.remappedFolders.size,
                 mediaRecordsRestored = mergeResult.remappedMediaRecords.size,
-                seriesTrackPrefsRestored = payload.seriesTrackPreferences.size
+                seriesTrackPrefsRestored = payload.seriesTrackPreferences.size,
+                jellyfinServersRestored = payload.jellyfinServers.size
             )
         }
     }

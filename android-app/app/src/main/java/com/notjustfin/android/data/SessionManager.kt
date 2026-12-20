@@ -225,6 +225,31 @@ class SessionManager(context: Context) {
         }
     }
 
+    fun saveRestoredSessions(incoming: List<ServerSession>): List<ServerSession> {
+        if (incoming.isEmpty()) return loadSavedSessions()
+        val merged = loadSavedSessions().toMutableList()
+        for (sess in incoming) {
+            val idx = merged.indexOfFirst { it.profileKey == sess.profileKey }
+            if (idx >= 0) {
+                merged[idx] = sess
+            } else {
+                merged.add(sess)
+            }
+        }
+        prefs.edit().putString(KEY_SAVED_SESSIONS, gson.toJson(merged)).apply()
+        if (loadSession() == null && merged.isNotEmpty()) {
+            writeActiveSessionFields(merged.first())
+        }
+        return merged
+    }
+
+    fun saveLastServerHints(serverUrl: String, username: String) {
+        val editor = prefs.edit()
+        if (serverUrl.isNotBlank()) editor.putString(KEY_LAST_URL, serverUrl.trim())
+        if (username.isNotBlank()) editor.putString(KEY_LAST_USER, username.trim())
+        editor.apply()
+    }
+
     fun getLastServerUrl(): String = prefs.getString(KEY_LAST_URL, "") ?: ""
 
     fun getLastUsername(): String = prefs.getString(KEY_LAST_USER, "") ?: ""

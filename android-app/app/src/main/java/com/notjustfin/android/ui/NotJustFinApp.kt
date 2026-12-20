@@ -117,6 +117,7 @@ fun NotJustFinApp(
     var notificationPromptedOnce by remember { mutableStateOf(false) }
     var pendingExportIncludePasswords by remember { mutableStateOf(false) }
     var backupStatusMessage by remember { mutableStateOf<String?>(null) }
+    var showSmbBackupImportDialog by remember { mutableStateOf(false) }
     val appScope = rememberCoroutineScope()
 
     val openLocalVideoLauncher = rememberLauncherForActivityResult(
@@ -170,7 +171,7 @@ fun NotJustFinApp(
                 }
                 vm.importBackupJson(raw).getOrThrow()
             }.onSuccess { summary ->
-                backupStatusMessage = "Restored ${summary.sharesRestored} share(s), ${summary.mediaRecordsRestored} item(s), ${summary.seriesTrackPrefsRestored} show track pref(s)."
+                backupStatusMessage = "Restored ${summary.jellyfinServersRestored} server(s), ${summary.sharesRestored} share(s), ${summary.mediaRecordsRestored} item(s), ${summary.seriesTrackPrefsRestored} track pref(s)."
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 backupStatusMessage = "Import failed: ${err.message ?: "invalid backup file"}"
@@ -798,6 +799,10 @@ fun NotJustFinApp(
                     backupStatusMessage = "No file manager or document picker is available on this device."
                 }
             },
+            onImportBackupFromSmb = {
+                showSettingsDialog = false
+                showSmbBackupImportDialog = true
+            },
             syncPlayGroupName = syncPlayState.activeGroup?.groupName,
             scrobbleSummary = buildList {
                 if (state.traktSession.isConnected) add("Trakt")
@@ -819,6 +824,22 @@ fun NotJustFinApp(
                 backupStatusMessage = null
                 showSettingsDialog = false
             }
+        )
+    }
+
+    if (showSmbBackupImportDialog) {
+        SmbBackupImportDialog(
+            smbShares = state.smbShares,
+            onImportJson = { rawJson ->
+                vm.importBackupJson(rawJson).map { summary ->
+                    "Restored ${summary.jellyfinServersRestored} server(s), ${summary.sharesRestored} share(s), ${summary.mediaRecordsRestored} item(s), ${summary.seriesTrackPrefsRestored} track pref(s)."
+                }
+            },
+            onOpenFolders = {
+                showSmbBackupImportDialog = false
+                vm.selectTab(NavTab.Folders)
+            },
+            onDismiss = { showSmbBackupImportDialog = false }
         )
     }
 

@@ -337,7 +337,7 @@ fun SmbFoldersAndManagerScreen(
 ) {
     val context = LocalContext.current
     val isTv = LocalIsTv.current
-    val horizontalPad = if (isTv) 32.dp else 20.dp
+    val horizontalPad = if (isTv) 40.dp else 20.dp
     val scope = rememberCoroutineScope()
 
     var activeShare by remember { mutableStateOf<SmbShareConfig?>(null) }
@@ -748,7 +748,12 @@ fun SmbFoldersAndManagerScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = horizontalPad, vertical = if (isTv) 18.dp else 12.dp),
+                    .padding(
+                        start = horizontalPad,
+                        end = horizontalPad,
+                        top = if (isTv) 28.dp else 12.dp,
+                        bottom = if (isTv) 14.dp else 12.dp
+                    ),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -989,7 +994,7 @@ fun SmbFoldersAndManagerScreen(
                         start = horizontalPad,
                         end = horizontalPad,
                         top = 6.dp,
-                        bottom = if (isTv) 32.dp else 112.dp
+                        bottom = if (isTv) 34.dp else 112.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {

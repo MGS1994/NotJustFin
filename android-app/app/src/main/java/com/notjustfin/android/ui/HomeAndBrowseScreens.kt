@@ -306,7 +306,7 @@ internal fun HomeScreen(
     contentFocusRequester: FocusRequester? = null
 ) {
     val isTv = LocalIsTv.current
-    val horizontalPad = if (isTv) 34.dp else 20.dp
+    val horizontalPad = if (isTv) 40.dp else 20.dp
     val posterWidth = if (isTv) 132.dp else 132.dp
     var continueWatchingActionItem by remember { mutableStateOf<UnifiedMediaItem?>(null) }
     val featured = remember(libraryItems) { libraryItems.take(5) }
@@ -355,7 +355,7 @@ internal fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = 32.dp),
+                .padding(horizontal = if (isTv) 44.dp else 32.dp, vertical = if (isTv) 28.dp else 0.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -424,7 +424,7 @@ internal fun HomeScreen(
                     label = "tvHomeSpotlightBackdrop",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(268.dp)
+                        .height(280.dp)
                 ) { artworkUrl ->
                     Box(modifier = Modifier.fillMaxSize()) {
                         CinemaArtwork(
@@ -472,7 +472,7 @@ internal fun HomeScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(184.dp)
+                        .height(198.dp)
                         .background(
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
@@ -482,7 +482,7 @@ internal fun HomeScreen(
                                 )
                             )
                         )
-                        .padding(start = horizontalPad, end = 44.dp, top = 12.dp, bottom = 6.dp),
+                        .padding(start = horizontalPad, end = 44.dp, top = 28.dp, bottom = 6.dp),
                     contentAlignment = Alignment.BottomStart
                 ) {
                     if (spotlight != null) {
@@ -1360,7 +1360,7 @@ internal fun BrowseScreen(
     contentFocusRequester: FocusRequester? = null
 ) {
     val isTv = LocalIsTv.current
-    val horizontalPad = if (isTv) 34.dp else 20.dp
+    val horizontalPad = if (isTv) 40.dp else 20.dp
     var selectedGenre by remember(tab) { mutableStateOf("All") }
     var sortOption by remember(tab) { mutableStateOf(LibrarySortOption.NEWEST) }
     var sortMenuExpanded by remember(tab) { mutableStateOf(false) }
@@ -1427,7 +1427,12 @@ internal fun BrowseScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = horizontalPad, vertical = if (isTv) 12.dp else 10.dp),
+                .padding(
+                    start = horizontalPad,
+                    end = horizontalPad,
+                    top = if (isTv) 28.dp else 10.dp,
+                    bottom = if (isTv) 12.dp else 10.dp
+                ),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1869,7 +1874,7 @@ internal fun LandscapeRow(
 ) {
     val isTv = LocalIsTv.current
     LazyRow(
-        contentPadding = PaddingValues(horizontal = if (isTv) 34.dp else 20.dp, vertical = 2.dp),
+        contentPadding = PaddingValues(horizontal = if (isTv) 40.dp else 20.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 14.dp)
     ) {
         itemsIndexed(items, key = { _, it -> it.id }) { idx, item ->
@@ -2097,7 +2102,7 @@ internal fun SectionTitle(
     topPad: androidx.compose.ui.unit.Dp = 24.dp
 ) {
     val isTv = LocalIsTv.current
-    val horizontalPad = if (isTv) 34.dp else 20.dp
+    val horizontalPad = if (isTv) 40.dp else 20.dp
     Text(
         text = title,
         style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
