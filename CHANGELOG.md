@@ -2,6 +2,10 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.37.0 (2026-12-20)
+
+- feat(backup): add Jellyfin server backup and restore support (`e1e0324`)
+
 ## v0.36.0 (2026-12-19)
 
 - feat(player): improve subtitle rendering and player options (`e337ab4`)
