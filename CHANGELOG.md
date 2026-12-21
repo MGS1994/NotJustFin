@@ -2,6 +2,12 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.38.0 (2026-12-21)
+
+- fix(smb): handle blank safe names and import missing theme color (`093e7dd`)
+- fix(backup): handle encrypted backup envelope parsing correctly (`f4c15f2`)
+- feat(data,smb,player): add backup encryption, SMB watch sync, and MPV font resolution (`3f64996`)
+
 ## v0.37.0 (2026-12-20)
 
 - feat(backup): add Jellyfin server backup and restore support (`e1e0324`)

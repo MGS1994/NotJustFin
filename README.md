@@ -1,5 +1,5 @@
 <!-- AUTO_VERSION_START -->
-# NotJustFin (v0.37.0)
+# NotJustFin (v0.38.0)
 <!-- AUTO_VERSION_END -->
 
 [![Latest Release](https://img.shields.io/github/v/release/MGS1994/NotJustFin?style=flat-square&color=f59e0b&label=Release)](https://github.com/MGS1994/NotJustFin/releases/latest)
@@ -8,7 +8,7 @@
 ![Android TV & Google TV](https://img.shields.io/badge/Android%20TV%20%26%20Google%20TV-Leanback%20%7C%20Play%20Next-f59e0b?style=flat-square&logo=android&logoColor=white)
 
 <!-- AUTO_DESCRIPTION_START -->
-A modern, fluid **Jellyfin** & **Nova-style SMB** cinema streaming client (**v0.37.0**) built natively for **Android, Android TV & Google TV** (Kotlin, Jetpack Compose, Media3 ExoPlayer + Jellyfin FFmpeg all-codec decoder + SMB2/SMB3).
+A modern, fluid **Jellyfin** & **Nova-style SMB** cinema streaming client (**v0.38.0**) built natively for **Android, Android TV & Google TV** (Kotlin, Jetpack Compose, Media3 ExoPlayer + Jellyfin FFmpeg all-codec decoder + SMB2/SMB3).
 <!-- AUTO_DESCRIPTION_END -->
 
 ---
@@ -16,7 +16,7 @@ A modern, fluid **Jellyfin** & **Nova-style SMB** cinema streaming client (**v0.
 ## Download
 
 <!-- AUTO_DOWNLOAD_START -->
-- **Latest Universal APK (v0.37.0)**: [Download NotJustFin-v0.37.0.apk](https://github.com/MGS1994/NotJustFin/releases/download/v0.37.0/NotJustFin-v0.37.0.apk) _(Android Phones, Tablets, Android TV & Google TV)_
+- **Latest Universal APK (v0.38.0)**: [Download NotJustFin-v0.38.0.apk](https://github.com/MGS1994/NotJustFin/releases/download/v0.38.0/NotJustFin-v0.38.0.apk) _(Android Phones, Tablets, Android TV & Google TV)_
 - **All Releases & History**: [View GitHub Releases](https://github.com/MGS1994/NotJustFin/releases)
 <!-- AUTO_DOWNLOAD_END -->
 
@@ -27,10 +27,12 @@ A modern, fluid **Jellyfin** & **Nova-style SMB** cinema streaming client (**v0.
 ## Latest Release Notes
 
 <!-- AUTO_RELEASE_NOTES_START -->
-### v0.37.0 (2026-12-20)
-- feat(backup): add Jellyfin server backup and restore support (`e1e0324`)
+### v0.38.0 (2026-12-21)
+- fix(smb): handle blank safe names and import missing theme color (`093e7dd`)
+- fix(backup): handle encrypted backup envelope parsing correctly (`f4c15f2`)
+- feat(data,smb,player): add backup encryption, SMB watch sync, and MPV font resolution (`3f64996`)
 
-_Latest update: feat(backup): add Jellyfin server backup and restore support. See [CHANGELOG.md](CHANGELOG.md) for full release history._
+_Latest update: fix(smb): handle blank safe names and import missing theme color. See [CHANGELOG.md](CHANGELOG.md) for full release history._
 <!-- AUTO_RELEASE_NOTES_END -->
 
 ---
