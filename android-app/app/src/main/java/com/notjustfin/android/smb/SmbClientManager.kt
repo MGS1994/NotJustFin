@@ -600,10 +600,10 @@ object SmbClientManager {
                                 while (offset < bytes.size) {
                                     val len = minOf(chunkSize, bytes.size - offset)
                                     val written = remoteFile.write(bytes, offset.toLong(), offset, len)
-                                    if (written <= 0) {
+                                    if (written <= 0L) {
                                         throw IOException("Failed to write SMB file '$safePath'.")
                                     }
-                                    offset += written
+                                    offset += written.toInt()
                                 }
                             }
                         }

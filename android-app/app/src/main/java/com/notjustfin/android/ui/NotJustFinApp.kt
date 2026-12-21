@@ -178,27 +178,34 @@ fun NotJustFinApp(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         appScope.launch {
-            runCatching {
-                val raw = withContext(Dispatchers.IO) {
+            val raw = runCatching {
+                withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                         ?: error("Could not read selected file")
                 }
-                if (BackupCrypto.isEncryptedEnvelope(raw)) {
-                    pendingEncryptedBackupJson = raw
-                    encryptedBackupError = null
-                    return@launch
-                }
-                vm.importBackupJson(raw).getOrThrow()
-            }.onSuccess { summary ->
-                backupStatusMessage = "Restored ${summary.jellyfinServersRestored} server(s), ${summary.sharesRestored} share(s), ${summary.mediaRecordsRestored} item(s), ${summary.seriesTrackPrefsRestored} track pref(s)."
-            }.onFailure { err ->
+            }.getOrElse { err ->
                 if (err is CancellationException) throw err
-                if (err is BackupPassphraseRequiredException) {
-                    backupStatusMessage = "Backup is encrypted. Enter your passphrase to restore."
-                } else {
-                    backupStatusMessage = "Import failed: ${err.message ?: "invalid backup file"}"
-                }
+                backupStatusMessage = "Import failed: ${err.message ?: "could not read selected file"}"
+                return@launch
             }
+            if (BackupCrypto.isEncryptedEnvelope(raw)) {
+                pendingEncryptedBackupJson = raw
+                encryptedBackupError = null
+                return@launch
+            }
+            vm.importBackupJson(raw)
+                .onSuccess { summary ->
+                    backupStatusMessage = "Restored ${summary.jellyfinServersRestored} server(s), ${summary.sharesRestored} share(s), ${summary.mediaRecordsRestored} item(s), ${summary.seriesTrackPrefsRestored} track pref(s)."
+                }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    if (err is BackupPassphraseRequiredException) {
+                        pendingEncryptedBackupJson = raw
+                        encryptedBackupError = null
+                    } else {
+                        backupStatusMessage = "Import failed: ${err.message ?: "invalid backup file"}"
+                    }
+                }
         }
     }
 
