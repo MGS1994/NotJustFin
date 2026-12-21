@@ -650,7 +650,7 @@ object SmbClientManager {
                                     .substringAfterLast('\\')
                                     .replace(Regex("[^a-zA-Z0-9._-]"), "_")
                                     .take(80)
-                                    .ifBlank { continue }
+                                if (safeName.isBlank()) continue
                                 val target = File(outDir, safeName)
                                 if (target.canonicalPath.startsWith(outDir.canonicalPath + File.separator)) {
                                     target.writeBytes(bytes)

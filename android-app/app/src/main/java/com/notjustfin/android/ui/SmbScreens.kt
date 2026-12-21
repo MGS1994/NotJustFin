@@ -105,6 +105,7 @@ import com.notjustfin.android.smb.SmbScrapeProgress
 import com.notjustfin.android.tv.LocalIsTv
 import com.notjustfin.android.ui.theme.CarbonElevated
 import com.notjustfin.android.ui.theme.CarbonSurface
+import com.notjustfin.android.ui.theme.CinemaAmber
 import com.notjustfin.android.ui.theme.ElectricCyan
 import com.notjustfin.android.ui.theme.ExpressiveIndigo
 import com.notjustfin.android.ui.theme.ExpressiveIndigoContainer
