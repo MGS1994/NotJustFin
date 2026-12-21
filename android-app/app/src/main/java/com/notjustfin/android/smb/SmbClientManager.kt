@@ -561,4 +561,109 @@ object SmbClientManager {
             }
         }
     }
+
+    /**
+     * Safely writes a bounded UTF-8 text file (such as `notjustfin-backup.json` or
+     * `notjustfin-watch-sync.json`) to an SMB share using path traversal sanitization.
+     */
+    suspend fun writeTextFile(
+        share: SmbShareConfig,
+        relativePath: String,
+        content: String,
+        maxBytes: Int = 8 * 1024 * 1024
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safePath = sanitizeRelativePath(relativePath)
+            require(safePath.isNotBlank()) { "Target SMB file path is empty." }
+            val bytes = content.toByteArray(Charsets.UTF_8)
+            require(bytes.size <= maxBytes) { "File exceeds ${maxBytes / (1024 * 1024)} MB limit." }
+            val client = createClient()
+            try {
+                val connection = client.connect(share.host.trim(), share.port)
+                connection.use { conn ->
+                    val session = conn.authenticate(buildAuth(share))
+                    session.use { sess ->
+                        val diskShare = sess.connectShare(share.shareName.trim()) as? DiskShare
+                            ?: error("SMB share '${share.shareName}' is not accessible.")
+                        diskShare.use { ds ->
+                            val smbFile: SmbFile = ds.openFile(
+                                safePath,
+                                EnumSet.of(AccessMask.GENERIC_WRITE),
+                                EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+                                EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
+                                SMB2CreateDisposition.FILE_OVERWRITE_IF,
+                                EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)
+                            )
+                            smbFile.use { remoteFile ->
+                                var offset = 0
+                                val chunkSize = 64 * 1024
+                                while (offset < bytes.size) {
+                                    val len = minOf(chunkSize, bytes.size - offset)
+                                    val written = remoteFile.write(bytes, offset.toLong(), offset, len)
+                                    if (written <= 0) {
+                                        throw IOException("Failed to write SMB file '$safePath'.")
+                                    }
+                                    offset += written
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                runCatching { client.close() }
+            }
+        }
+    }
+
+    /**
+     * Copies `.ttf`, `.otf`, and `.ttc` anime/subtitle font files from a connected SMB folder
+     * into app-private `filesDir/mpv_fonts` (bounded to 25 MB per font, filename sanitized).
+     */
+    suspend fun cacheFontsFromSmbFolder(
+        context: Context,
+        share: SmbShareConfig,
+        relativePath: String
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safeFolder = sanitizeRelativePath(relativePath)
+            val allowedExt = setOf("ttf", "otf", "ttc")
+            val maxFontBytes = 25 * 1024 * 1024
+            val outDir = File(context.applicationContext.filesDir, "mpv_fonts").apply { mkdirs() }
+            var copied = 0
+            val client = createClient()
+            try {
+                val connection = client.connect(share.host.trim(), share.port)
+                connection.use { conn ->
+                    val session = conn.authenticate(buildAuth(share))
+                    session.use { sess ->
+                        val diskShare = sess.connectShare(share.shareName.trim()) as? DiskShare
+                            ?: error("SMB share '${share.shareName}' is not accessible.")
+                        diskShare.use { ds ->
+                            val entries = listDirectoryOnShare(ds, safeFolder)
+                                .filter { !it.isDirectory && it.extension in allowedExt && it.sizeBytes in 1L..maxFontBytes.toLong() }
+                                .take(40)
+                            for (entry in entries) {
+                                val bytes = readSmallFileOnShare(ds, entry.relativePath, maxBytes = maxFontBytes)
+                                    ?: continue
+                                val safeName = entry.name
+                                    .substringAfterLast('/')
+                                    .substringAfterLast('\\')
+                                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                                    .take(80)
+                                    .ifBlank { continue }
+                                val target = File(outDir, safeName)
+                                if (target.canonicalPath.startsWith(outDir.canonicalPath + File.separator)) {
+                                    target.writeBytes(bytes)
+                                    copied++
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                runCatching { client.close() }
+            }
+            copied
+        }
+    }
 }

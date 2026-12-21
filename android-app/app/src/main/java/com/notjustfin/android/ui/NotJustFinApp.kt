@@ -53,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import com.notjustfin.android.cast.CastConnectionState
 import com.notjustfin.android.cast.NotJustFinCastManager
 import com.notjustfin.android.data.AppSourceMode
+import com.notjustfin.android.data.BackupCrypto
+import com.notjustfin.android.data.BackupPassphraseRequiredException
 import com.notjustfin.android.data.MediaOrigin
 import com.notjustfin.android.data.OfflineDownloadManager
 import com.notjustfin.android.data.ServerSession
@@ -116,8 +118,13 @@ fun NotJustFinApp(
     var pendingCastTitle by remember { mutableStateOf<String?>(null) }
     var notificationPromptedOnce by remember { mutableStateOf(false) }
     var pendingExportIncludePasswords by remember { mutableStateOf(false) }
+    var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
     var backupStatusMessage by remember { mutableStateOf<String?>(null) }
+    var watchSyncStatusMessage by remember { mutableStateOf<String?>(null) }
     var showSmbBackupImportDialog by remember { mutableStateOf(false) }
+    var showSmbBackupExportDialog by remember { mutableStateOf(false) }
+    var pendingEncryptedBackupJson by remember { mutableStateOf<String?>(null) }
+    var encryptedBackupError by remember { mutableStateOf<String?>(null) }
     val appScope = rememberCoroutineScope()
 
     val openLocalVideoLauncher = rememberLauncherForActivityResult(
@@ -144,14 +151,21 @@ fun NotJustFinApp(
         if (uri == null) return@rememberLauncherForActivityResult
         appScope.launch {
             runCatching {
-                val json = vm.exportBackupJson(includeSmbPasswords = pendingExportIncludePasswords)
+                val json = vm.exportBackupJson(
+                    includeSmbPasswords = pendingExportIncludePasswords,
+                    passphrase = pendingExportPassphrase
+                )
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(json.toByteArray(Charsets.UTF_8))
                     } ?: error("Could not write to selected file")
                 }
             }.onSuccess {
-                backupStatusMessage = "Backup exported successfully."
+                backupStatusMessage = if (!pendingExportPassphrase.isNullOrBlank()) {
+                    "Encrypted backup exported successfully."
+                } else {
+                    "Backup exported successfully."
+                }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 backupStatusMessage = "Export failed: ${err.message ?: "unknown error"}"
@@ -169,12 +183,21 @@ fun NotJustFinApp(
                     context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                         ?: error("Could not read selected file")
                 }
+                if (BackupCrypto.isEncryptedEnvelope(raw)) {
+                    pendingEncryptedBackupJson = raw
+                    encryptedBackupError = null
+                    return@launch
+                }
                 vm.importBackupJson(raw).getOrThrow()
             }.onSuccess { summary ->
                 backupStatusMessage = "Restored ${summary.jellyfinServersRestored} server(s), ${summary.sharesRestored} share(s), ${summary.mediaRecordsRestored} item(s), ${summary.seriesTrackPrefsRestored} track pref(s)."
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                backupStatusMessage = "Import failed: ${err.message ?: "invalid backup file"}"
+                if (err is BackupPassphraseRequiredException) {
+                    backupStatusMessage = "Backup is encrypted. Enter your passphrase to restore."
+                } else {
+                    backupStatusMessage = "Import failed: ${err.message ?: "invalid backup file"}"
+                }
             }
         }
     }
@@ -379,7 +402,19 @@ fun NotJustFinApp(
     ) { route ->
         when (route) {
             AppRoute.Onboarding -> SourceModeOnboardingScreen(
-                onSelectMode = vm::selectSourceMode
+                onSelectMode = vm::selectSourceMode,
+                onRestoreFromSmb = {
+                    if (state.smbShares.isNotEmpty()) {
+                        showSmbBackupImportDialog = true
+                    } else {
+                        vm.selectSourceMode(AppSourceMode.SMB)
+                        Toast.makeText(
+                            context,
+                            "Connect your SMB share first, then open Settings → Import from SMB Share.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
             )
 
             is AppRoute.ConnectJellyfin -> {
@@ -784,13 +819,20 @@ fun NotJustFinApp(
                 vm.checkForUpdateManually(onFoundOpenDialog = { showSettingsDialog = false })
             },
             backupStatusMessage = backupStatusMessage,
-            onExportBackup = { includePasswords ->
+            onExportBackup = { includePasswords, passphrase ->
                 pendingExportIncludePasswords = includePasswords
+                pendingExportPassphrase = passphrase
                 try {
                     exportBackupLauncher.launch("notjustfin-backup.json")
                 } catch (_: ActivityNotFoundException) {
                     backupStatusMessage = "No file manager or document picker is available on this device."
                 }
+            },
+            onExportBackupToSmb = { includePasswords, passphrase ->
+                pendingExportIncludePasswords = includePasswords
+                pendingExportPassphrase = passphrase
+                showSettingsDialog = false
+                showSmbBackupExportDialog = true
             },
             onImportBackup = {
                 try {
@@ -802,6 +844,28 @@ fun NotJustFinApp(
             onImportBackupFromSmb = {
                 showSettingsDialog = false
                 showSmbBackupImportDialog = true
+            },
+            watchSyncStatusMessage = watchSyncStatusMessage,
+            onToggleSmbWatchSync = { enabled ->
+                vm.updatePlaybackPreferences(
+                    state.playbackPreferences.copy(
+                        smbWatchSyncEnabled = enabled,
+                        smbWatchSyncShareId = state.playbackPreferences.smbWatchSyncShareId.ifBlank {
+                            state.smbShares.firstOrNull()?.id.orEmpty()
+                        }
+                    )
+                )
+            },
+            onSyncSmbWatchProgress = {
+                appScope.launch {
+                    watchSyncStatusMessage = "Syncing..."
+                    vm.syncSmbWatchProgress()
+                        .onSuccess { msg -> watchSyncStatusMessage = msg }
+                        .onFailure { err ->
+                            if (err is CancellationException) throw err
+                            watchSyncStatusMessage = "Sync failed: ${err.message ?: "check SMB share"}"
+                        }
+                }
             },
             syncPlayGroupName = syncPlayState.activeGroup?.groupName,
             scrobbleSummary = buildList {
@@ -830,8 +894,8 @@ fun NotJustFinApp(
     if (showSmbBackupImportDialog) {
         SmbBackupImportDialog(
             smbShares = state.smbShares,
-            onImportJson = { rawJson ->
-                vm.importBackupJson(rawJson).map { summary ->
+            onImportJson = { rawJson, passphrase ->
+                vm.importBackupJson(rawJson, passphrase = passphrase).map { summary ->
                     "Restored ${summary.jellyfinServersRestored} server(s), ${summary.sharesRestored} share(s), ${summary.mediaRecordsRestored} item(s), ${summary.seriesTrackPrefsRestored} track pref(s)."
                 }
             },
@@ -840,6 +904,43 @@ fun NotJustFinApp(
                 vm.selectTab(NavTab.Folders)
             },
             onDismiss = { showSmbBackupImportDialog = false }
+        )
+    }
+
+    if (showSmbBackupExportDialog) {
+        SmbBackupExportDialog(
+            smbShares = state.smbShares,
+            includeSmbPasswords = pendingExportIncludePasswords,
+            initialPassphrase = pendingExportPassphrase,
+            onExportToShare = { share, folderPath, includePasswords, passphrase ->
+                vm.exportBackupToSmb(share, folderPath, includePasswords, passphrase)
+            },
+            onDismiss = { showSmbBackupExportDialog = false }
+        )
+    }
+
+    if (pendingEncryptedBackupJson != null) {
+        val rawEnc = pendingEncryptedBackupJson!!
+        BackupPassphraseDialog(
+            errorText = encryptedBackupError,
+            onSubmit = { pass ->
+                appScope.launch {
+                    vm.importBackupJson(rawEnc, passphrase = pass)
+                        .onSuccess { summary ->
+                            pendingEncryptedBackupJson = null
+                            encryptedBackupError = null
+                            backupStatusMessage = "Restored ${summary.jellyfinServersRestored} server(s), ${summary.sharesRestored} share(s), ${summary.mediaRecordsRestored} item(s), ${summary.seriesTrackPrefsRestored} track pref(s)."
+                        }
+                        .onFailure { err ->
+                            if (err is CancellationException) throw err
+                            encryptedBackupError = err.message ?: "Incorrect passphrase."
+                        }
+                }
+            },
+            onDismiss = {
+                pendingEncryptedBackupJson = null
+                encryptedBackupError = null
+            }
         )
     }
 

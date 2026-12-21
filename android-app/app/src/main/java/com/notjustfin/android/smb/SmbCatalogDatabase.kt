@@ -339,11 +339,13 @@ class SmbCatalogDatabase(context: Context) :
         val isComplete = markWatchedIfComplete &&
             effectiveDuration > 30_000L &&
             positionMs >= (effectiveDuration * 0.90).toLong()
+        val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put("position_ms", if (isComplete) 0L else positionMs.coerceAtLeast(0L))
             put("duration_ms", effectiveDuration)
             put("watched", if (isComplete || existing.watched) 1 else 0)
-            put("last_played_ms", System.currentTimeMillis())
+            put("last_played_ms", now)
+            put("updated_ms", now)
         }
         writableDatabase.update("smb_media_items", values, "id = ?", arrayOf(itemId))
     }
@@ -353,6 +355,7 @@ class SmbCatalogDatabase(context: Context) :
         val values = ContentValues().apply {
             put("watched", if (watched) 1 else 0)
             if (watched) put("position_ms", 0L)
+            put("updated_ms", System.currentTimeMillis())
         }
         writableDatabase.update("smb_media_items", values, "id = ?", arrayOf(itemId))
     }
@@ -361,6 +364,7 @@ class SmbCatalogDatabase(context: Context) :
     fun setFavorite(itemId: String, favorite: Boolean) {
         val values = ContentValues().apply {
             put("favorite", if (favorite) 1 else 0)
+            put("updated_ms", System.currentTimeMillis())
         }
         writableDatabase.update("smb_media_items", values, "id = ?", arrayOf(itemId))
     }
@@ -369,6 +373,7 @@ class SmbCatalogDatabase(context: Context) :
     fun setSeriesFavorite(seriesKey: String, favorite: Boolean) {
         val values = ContentValues().apply {
             put("favorite", if (favorite) 1 else 0)
+            put("updated_ms", System.currentTimeMillis())
         }
         writableDatabase.update("smb_media_items", values, "series_key = ?", arrayOf(seriesKey))
     }

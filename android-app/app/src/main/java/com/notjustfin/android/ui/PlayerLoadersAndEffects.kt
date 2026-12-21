@@ -11,6 +11,10 @@ import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -21,6 +25,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -939,8 +944,19 @@ internal fun PlayerWindowAndEngineLifecycleEffects(
         }
     }
 
+    var lastAppliedSubOffsetMs by remember(initialItem.id) { mutableLongStateOf(itemState.subtitleOffsetMs) }
     LaunchedEffect(itemState.subtitleOffsetMs) {
         sessionState.subtitleOffsetRef.set(itemState.subtitleOffsetMs)
+        if (itemState.subtitleOffsetMs == lastAppliedSubOffsetMs) return@LaunchedEffect
+        lastAppliedSubOffsetMs = itemState.subtitleOffsetMs
+        if (getLatestIsUsingMpv()) return@LaunchedEffect
+        delay(300L)
+        if (getLatestIsUsingMpv() || itemState.isScrubbing) return@LaunchedEffect
+        val state = exoPlayer.playbackState
+        if (state == Player.STATE_READY || state == Player.STATE_BUFFERING) {
+            val targetPos = (exoPlayer.currentPosition - 1L).coerceAtLeast(0L)
+            exoPlayer.seekTo(targetPos)
+        }
     }
 
     DisposableEffect(activity, sessionState.isLandscape, isInPipMode, isTv, sessionState.exitRequested) {

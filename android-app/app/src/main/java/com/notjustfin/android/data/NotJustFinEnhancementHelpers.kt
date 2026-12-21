@@ -11,6 +11,14 @@ import com.notjustfin.android.smb.IndexedSmbFolder
 import com.notjustfin.android.smb.SmbMediaRecord
 import java.io.File
 import java.io.FileOutputStream
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Per-series remembered audio and subtitle language selection.
@@ -312,6 +320,131 @@ data class NotJustFinBackupImportSummary(
     val jellyfinServersRestored: Int = 0
 )
 
+class BackupPassphraseRequiredException(
+    message: String = "This backup is encrypted. Enter your passphrase to restore it."
+) : IllegalArgumentException(message)
+
+/**
+ * Pure-JVM authenticated encryption helper for portable NotJustFin backups.
+ * Uses PBKDF2WithHmacSHA256 (120,000 iterations) + random 16-byte salt + AES-256-GCM (random 12-byte IV).
+ */
+object BackupCrypto {
+    private const val KDF_ALGORITHM = "PBKDF2WithHmacSHA256"
+    private const val CIPHER_ALGORITHM = "AES/GCM/NoPadding"
+    private const val DEFAULT_ITERATIONS = 120_000
+    private const val KEY_LENGTH_BITS = 256
+    private const val SALT_BYTES = 16
+    private const val IV_BYTES = 12
+    private const val GCM_TAG_BITS = 128
+    private const val MIN_ITERATIONS = 50_000
+    private const val MAX_ITERATIONS = 1_000_000
+
+    private val secureRandom = SecureRandom()
+    private val gson = GsonBuilder().setPrettyPrinting().create()
+
+    data class EncryptedBackupEnvelope(
+        val app: String = "NotJustFin",
+        val encrypted: Boolean = true,
+        val schemaVersion: Int = 1,
+        val kdf: String = KDF_ALGORITHM,
+        val iterations: Int = DEFAULT_ITERATIONS,
+        val salt: String = "",
+        val iv: String = "",
+        val ciphertext: String = ""
+    )
+
+    private fun deriveKey(passphrase: String, salt: ByteArray, iterations: Int): SecretKeySpec {
+        val chars = passphrase.toCharArray()
+        val spec = PBEKeySpec(chars, salt, iterations, KEY_LENGTH_BITS)
+        try {
+            val factory = SecretKeyFactory.getInstance(KDF_ALGORITHM)
+            val keyBytes = factory.generateSecret(spec).encoded
+            try {
+                return SecretKeySpec(keyBytes, "AES")
+            } finally {
+                keyBytes.fill(0)
+            }
+        } finally {
+            spec.clearPassword()
+            chars.fill('\u0000')
+        }
+    }
+
+    fun isEncryptedEnvelope(json: String): Boolean {
+        val trimmed = json.trim()
+        if (!trimmed.startsWith("{")) return false
+        return runCatching {
+            val el = JsonParser.parseString(trimmed)
+            if (!el.isJsonObject) return@runCatching false
+            val obj = el.asJsonObject
+            val app = obj.get("app")?.takeIf { it.isJsonPrimitive }?.asString
+            val enc = obj.get("encrypted")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+            app.equals("NotJustFin", ignoreCase = true) && enc
+        }.getOrDefault(false)
+    }
+
+    fun encrypt(plaintextJson: String, passphrase: String): String {
+        require(passphrase.isNotBlank()) { "Passphrase cannot be empty." }
+        val salt = ByteArray(SALT_BYTES).also { secureRandom.nextBytes(it) }
+        val iv = ByteArray(IV_BYTES).also { secureRandom.nextBytes(it) }
+        val key = deriveKey(passphrase, salt, DEFAULT_ITERATIONS)
+        val cipher = Cipher.getInstance(CIPHER_ALGORITHM)
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        val ciphertext = cipher.doFinal(plaintextJson.toByteArray(Charsets.UTF_8))
+        val encoder = Base64.getEncoder()
+        val envelope = EncryptedBackupEnvelope(
+            app = "NotJustFin",
+            encrypted = true,
+            schemaVersion = 1,
+            kdf = KDF_ALGORITHM,
+            iterations = DEFAULT_ITERATIONS,
+            salt = encoder.encodeToString(salt),
+            iv = encoder.encodeToString(iv),
+            ciphertext = encoder.encodeToString(ciphertext)
+        )
+        return gson.toJson(envelope)
+    }
+
+    fun decrypt(envelopeJson: String, passphrase: String?): String {
+        if (passphrase.isNullOrBlank()) {
+            throw BackupPassphraseRequiredException()
+        }
+        val element = runCatching { JsonParser.parseString(envelopeJson.trim()) }
+            .getOrElse { throw IllegalArgumentException("Invalid encrypted backup JSON.", it) }
+        require(element != null && element.isJsonObject) { "Invalid encrypted backup format." }
+        val obj = element.asJsonObject
+        val app = obj.get("app")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asString }.getOrNull() }
+        require(app.equals("NotJustFin", ignoreCase = true)) { "File is not a recognized NotJustFin backup." }
+        val kdf = obj.get("kdf")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asString }.getOrNull() }
+        require(kdf == KDF_ALGORITHM) { "Unsupported backup encryption algorithm." }
+        val iterations = obj.get("iterations")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asInt }.getOrNull() } ?: 0
+        require(iterations in MIN_ITERATIONS..MAX_ITERATIONS) { "Unsupported backup encryption parameters." }
+
+        val decoder = Base64.getDecoder()
+        val saltB64 = obj.get("salt")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asString }.getOrNull() }.orEmpty()
+        val ivB64 = obj.get("iv")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asString }.getOrNull() }.orEmpty()
+        val ctB64 = obj.get("ciphertext")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asString }.getOrNull() }.orEmpty()
+        require(saltB64.isNotBlank() && ivB64.isNotBlank() && ctB64.isNotBlank()) { "Encrypted backup is missing required fields." }
+
+        val salt = runCatching { decoder.decode(saltB64) }.getOrElse { throw IllegalArgumentException("Corrupted backup salt.", it) }
+        val iv = runCatching { decoder.decode(ivB64) }.getOrElse { throw IllegalArgumentException("Corrupted backup IV.", it) }
+        val ciphertext = runCatching { decoder.decode(ctB64) }.getOrElse { throw IllegalArgumentException("Corrupted backup payload.", it) }
+        require(salt.size >= 16 && iv.size == IV_BYTES && ciphertext.isNotEmpty()) { "Corrupted encrypted backup data." }
+
+        val key = deriveKey(passphrase, salt, iterations)
+        val cipher = Cipher.getInstance(CIPHER_ALGORITHM)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        val plaintextBytes = try {
+            cipher.doFinal(ciphertext)
+        } catch (e: AEADBadTagException) {
+            throw IllegalArgumentException("Incorrect passphrase or corrupted backup file.", e)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("Incorrect passphrase or corrupted backup file.", e)
+        }
+        return String(plaintextBytes, Charsets.UTF_8)
+    }
+}
+
 object NotJustFinBackupCodec {
 
     private val gson = GsonBuilder().setPrettyPrinting().create()
@@ -349,11 +482,40 @@ object NotJustFinBackupCodec {
         return gson.toJson(payload)
     }
 
+    fun encodeEncrypted(
+        playbackPreferences: PlaybackPreferences,
+        seriesTrackPreferences: Map<String, SeriesTrackPreference>,
+        smbShares: List<SmbShareConfig>,
+        indexedFolders: List<IndexedSmbFolder>,
+        smbMediaRecords: List<SmbMediaRecord>,
+        includeSmbPasswords: Boolean,
+        jellyfinServers: List<BackupJellyfinServer> = emptyList(),
+        passphrase: String
+    ): String {
+        val plain = encode(
+            playbackPreferences = playbackPreferences,
+            seriesTrackPreferences = seriesTrackPreferences,
+            smbShares = smbShares,
+            indexedFolders = indexedFolders,
+            smbMediaRecords = smbMediaRecords,
+            includeSmbPasswords = includeSmbPasswords,
+            jellyfinServers = jellyfinServers
+        )
+        return BackupCrypto.encrypt(plain, passphrase)
+    }
+
+    fun isEncryptedBackup(json: String): Boolean = BackupCrypto.isEncryptedEnvelope(json)
+
     @Suppress("USELESS_ELVIS")
-    fun decode(json: String): NotJustFinBackupPayload {
+    fun decode(json: String, passphrase: String? = null): NotJustFinBackupPayload {
         val trimmed = json.trim()
         require(trimmed.isNotEmpty()) { "Empty backup file" }
-        val element = runCatching { JsonParser.parseString(trimmed) }
+        val plainJson = if (BackupCrypto.isEncryptedEnvelope(trimmed)) {
+            BackupCrypto.decrypt(trimmed, passphrase)
+        } else {
+            trimmed
+        }
+        val element = runCatching { JsonParser.parseString(plainJson) }
             .getOrElse { throw IllegalArgumentException("Invalid JSON backup file", it) }
         require(element != null && element.isJsonObject) {
             "File is not a valid JSON object"
@@ -381,7 +543,9 @@ object NotJustFinBackupCodec {
             subtitleFontKey = (rawPrefs.subtitleFontKey as String?).orEmpty().ifBlank { "bold_sans" },
             dolbyVisionFallbackMode = (rawPrefs.dolbyVisionFallbackMode as String?).orEmpty().ifBlank { "auto" },
             audioPassthroughMode = (rawPrefs.audioPassthroughMode as String?).orEmpty().ifBlank { "auto" },
-            playerEngineMode = (rawPrefs.playerEngineMode as String?).orEmpty().ifBlank { "auto" }
+            playerEngineMode = (rawPrefs.playerEngineMode as String?).orEmpty().ifBlank { "auto" },
+            smbWatchSyncShareId = (rawPrefs.smbWatchSyncShareId as String?).orEmpty(),
+            smbWatchSyncRelativePath = (rawPrefs.smbWatchSyncRelativePath as String?).orEmpty().ifBlank { "notjustfin-watch-sync.json" }
         )
         val safeJellyfin = ((parsed.jellyfinServers as List<BackupJellyfinServer>?) ?: emptyList())
             .filter { (it.serverUrl as String?).orEmpty().isNotBlank() }
@@ -404,6 +568,162 @@ object NotJustFinBackupCodec {
             indexedFolders = (parsed.indexedFolders as List<IndexedSmbFolder>?) ?: emptyList(),
             smbMediaRecords = (parsed.smbMediaRecords as List<SmbMediaRecord>?) ?: emptyList(),
             jellyfinServers = safeJellyfin
+        )
+    }
+}
+
+/**
+ * Lightweight SMB watch-progress sync envelope (`notjustfin-watch-sync.json`).
+ * Syncs watched/resume/favorite state across phones and TVs on the same LAN using
+ * deterministic timestamp last-write-wins merging — no external cloud account required.
+ */
+data class WatchSyncEntry(
+    val shareHost: String = "",
+    val shareName: String = "",
+    val relativePath: String = "",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val watched: Boolean = false,
+    val favorite: Boolean = false,
+    val updatedMs: Long = 0L
+) {
+    fun syncKey(): String {
+        val host = shareHost.trim().lowercase()
+        val share = shareName.trim().lowercase()
+        val path = SmbPruneDiff.normalizePath(relativePath)
+        return "$host|$share|$path"
+    }
+}
+
+data class WatchSyncPayload(
+    val app: String = "NotJustFin",
+    val schemaVersion: Int = 1,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val entries: List<WatchSyncEntry> = emptyList()
+)
+
+data class WatchSyncMergeResult(
+    val mergedEntries: List<WatchSyncEntry>,
+    val remoteWins: List<WatchSyncEntry>,
+    val localChangedCount: Int,
+    val remoteUpdatedCount: Int
+)
+
+object WatchSyncCodec {
+    private val gson = GsonBuilder().setPrettyPrinting().create()
+
+    fun encode(entries: List<WatchSyncEntry>, updatedAtMs: Long = System.currentTimeMillis()): String {
+        val cleaned = entries
+            .filter { it.shareHost.isNotBlank() && it.shareName.isNotBlank() && it.relativePath.isNotBlank() }
+            .sortedBy { it.syncKey() }
+        return gson.toJson(
+            WatchSyncPayload(
+                app = "NotJustFin",
+                schemaVersion = 1,
+                updatedAtMs = updatedAtMs,
+                entries = cleaned
+            )
+        )
+    }
+
+    fun decode(json: String): WatchSyncPayload {
+        val trimmed = json.trim()
+        if (trimmed.isEmpty()) return WatchSyncPayload(entries = emptyList())
+        val el = runCatching { JsonParser.parseString(trimmed) }
+            .getOrElse { throw IllegalArgumentException("Invalid watch sync JSON.", it) }
+        require(el != null && el.isJsonObject) { "Watch sync file is not a valid JSON object." }
+        val obj = el.asJsonObject
+        val app = obj.get("app")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asString }.getOrNull() }
+        require(app.equals("NotJustFin", ignoreCase = true)) { "Unrecognized watch sync file." }
+        val parsed = gson.fromJson(obj, WatchSyncPayload::class.java)
+            ?: return WatchSyncPayload(entries = emptyList())
+        val safeEntries = (parsed.entries as List<WatchSyncEntry>?).orEmpty()
+            .filter {
+                (it.shareHost as String?).orEmpty().isNotBlank() &&
+                    (it.shareName as String?).orEmpty().isNotBlank() &&
+                    (it.relativePath as String?).orEmpty().isNotBlank()
+            }
+            .map {
+                it.copy(
+                    shareHost = it.shareHost.trim(),
+                    shareName = it.shareName.trim(),
+                    relativePath = it.relativePath.trim(),
+                    positionMs = it.positionMs.coerceAtLeast(0L),
+                    durationMs = it.durationMs.coerceAtLeast(0L),
+                    updatedMs = it.updatedMs.coerceAtLeast(0L)
+                )
+            }
+        return parsed.copy(entries = safeEntries)
+    }
+
+    /**
+     * Merges local and remote entries by normalized `(host, shareName, relativePath)` using
+     * timestamp last-write-wins. Entries where remote is strictly newer are returned in
+     * [WatchSyncMergeResult.remoteWins] so callers can persist them into local SQLite.
+     */
+    fun merge(
+        localEntries: List<WatchSyncEntry>,
+        remoteEntries: List<WatchSyncEntry>
+    ): WatchSyncMergeResult {
+        val merged = LinkedHashMap<String, WatchSyncEntry>()
+        val remoteWins = mutableListOf<WatchSyncEntry>()
+        var remoteUpdated = 0
+
+        val localByKey = LinkedHashMap<String, WatchSyncEntry>()
+        for (l in localEntries) {
+            val k = l.syncKey()
+            val prev = localByKey[k]
+            if (prev == null || l.updatedMs > prev.updatedMs) {
+                localByKey[k] = l
+            }
+        }
+        val remoteByKey = LinkedHashMap<String, WatchSyncEntry>()
+        for (r in remoteEntries) {
+            val k = r.syncKey()
+            val prev = remoteByKey[k]
+            if (prev == null || r.updatedMs > prev.updatedMs) {
+                remoteByKey[k] = r
+            }
+        }
+
+        val allKeys = (localByKey.keys + remoteByKey.keys).toSortedSet()
+        for (key in allKeys) {
+            val local = localByKey[key]
+            val remote = remoteByKey[key]
+            when {
+                local != null && remote == null -> {
+                    merged[key] = local
+                    remoteUpdated++
+                }
+                local == null && remote != null -> {
+                    merged[key] = remote
+                    remoteWins.add(remote)
+                }
+                local != null && remote != null -> {
+                    if (remote.updatedMs > local.updatedMs) {
+                        merged[key] = remote
+                        if (remote.positionMs != local.positionMs ||
+                            remote.durationMs != local.durationMs ||
+                            remote.watched != local.watched ||
+                            remote.favorite != local.favorite
+                        ) {
+                            remoteWins.add(remote)
+                        }
+                    } else {
+                        merged[key] = local
+                        if (local.updatedMs > remote.updatedMs) {
+                            remoteUpdated++
+                        }
+                    }
+                }
+            }
+        }
+
+        return WatchSyncMergeResult(
+            mergedEntries = merged.values.toList(),
+            remoteWins = remoteWins,
+            localChangedCount = remoteWins.size,
+            remoteUpdatedCount = remoteUpdated
         )
     }
 }

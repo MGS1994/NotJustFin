@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.Storage
@@ -40,6 +41,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -58,12 +61,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.notjustfin.android.BuildConfig
 import com.notjustfin.android.data.AppReleaseInfo
 import com.notjustfin.android.data.AppSourceMode
+import com.notjustfin.android.data.BackupCrypto
+import com.notjustfin.android.data.BackupPassphraseRequiredException
 import com.notjustfin.android.data.InstallLaunchStatus
 import com.notjustfin.android.data.OfflineDownloadManager
 import com.notjustfin.android.data.PlaybackPreferences
@@ -108,9 +114,13 @@ internal fun SourcesAndAccountDialog(
     onOpenDownloads: () -> Unit,
     onCheckOrOpenUpdate: () -> Unit,
     backupStatusMessage: String? = null,
-    onExportBackup: ((includeSmbPasswords: Boolean) -> Unit)? = null,
+    onExportBackup: ((includeSmbPasswords: Boolean, passphrase: String?) -> Unit)? = null,
+    onExportBackupToSmb: ((includeSmbPasswords: Boolean, passphrase: String?) -> Unit)? = null,
     onImportBackup: (() -> Unit)? = null,
     onImportBackupFromSmb: (() -> Unit)? = null,
+    watchSyncStatusMessage: String? = null,
+    onToggleSmbWatchSync: ((Boolean) -> Unit)? = null,
+    onSyncSmbWatchProgress: (() -> Unit)? = null,
     syncPlayGroupName: String? = null,
     scrobbleSummary: String = "Off (Optional)",
     onOpenFileOrUrl: (() -> Unit)? = null,
@@ -119,6 +129,8 @@ internal fun SourcesAndAccountDialog(
     onDismiss: () -> Unit
 ) {
     var includeSmbPasswords by remember { mutableStateOf(false) }
+    var encryptBackup by remember { mutableStateOf(false) }
+    var backupPassphrase by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CarbonSurface,
@@ -509,7 +521,10 @@ internal fun SourcesAndAccountDialog(
                                     )
                                     Switch(
                                         checked = includeSmbPasswords,
-                                        onCheckedChange = { includeSmbPasswords = it },
+                                        onCheckedChange = {
+                                            includeSmbPasswords = it
+                                            if (it) encryptBackup = true
+                                        },
                                         colors = SwitchDefaults.colors(
                                             checkedThumbColor = ObsidianBg,
                                             checkedTrackColor = CinemaAmber
@@ -517,6 +532,44 @@ internal fun SourcesAndAccountDialog(
                                     )
                                 }
                             }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Encrypt export with passphrase (AES-256)",
+                                    color = TextSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                                Switch(
+                                    checked = encryptBackup,
+                                    onCheckedChange = { encryptBackup = it },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = ObsidianBg,
+                                        checkedTrackColor = ElectricCyan
+                                    )
+                                )
+                            }
+                            if (encryptBackup) {
+                                OutlinedTextField(
+                                    value = backupPassphrase,
+                                    onValueChange = { backupPassphrase = it },
+                                    label = { Text("Backup passphrase", fontSize = 11.5.sp) },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = ElectricCyan,
+                                        unfocusedBorderColor = HairlineBorder,
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                        focusedLabelColor = ElectricCyan,
+                                        unfocusedLabelColor = TextSecondary
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            val resolvedPassphrase = if (encryptBackup) backupPassphrase.takeIf { it.isNotBlank() } else null
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -528,7 +581,7 @@ internal fun SourcesAndAccountDialog(
                                     modifier = Modifier
                                         .weight(1f)
                                         .bouncyClickable(focusShape = RoundedCornerShape(9.dp)) {
-                                            onExportBackup(includeSmbPasswords)
+                                            onExportBackup(includeSmbPasswords, resolvedPassphrase)
                                         }
                                 ) {
                                     Box(
@@ -564,6 +617,38 @@ internal fun SourcesAndAccountDialog(
                                     }
                                 }
                             }
+                            if (onExportBackupToSmb != null && smbShareCount > 0) {
+                                Surface(
+                                    color = CarbonSurface,
+                                    shape = RoundedCornerShape(9.dp),
+                                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .bouncyClickable(focusShape = RoundedCornerShape(9.dp)) {
+                                            onExportBackupToSmb(includeSmbPasswords, resolvedPassphrase)
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(vertical = 9.dp, horizontal = 12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Storage,
+                                            contentDescription = null,
+                                            tint = ElectricCyan,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(
+                                            text = "Export Backup to SMB Share",
+                                            color = ElectricCyan,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
                             if (onImportBackupFromSmb != null) {
                                 Surface(
                                     color = CarbonSurface,
@@ -588,6 +673,68 @@ internal fun SourcesAndAccountDialog(
                                         Text(
                                             text = "Import from SMB Share (TV-Friendly)",
                                             color = CinemaAmber,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            if (smbShareCount > 0 && onSyncSmbWatchProgress != null) {
+                                Spacer(Modifier.height(2.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "SMB Watch-Progress Sync",
+                                            color = TextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = watchSyncStatusMessage ?: "Sync resume & watched state via notjustfin-watch-sync.json",
+                                            color = if (watchSyncStatusMessage != null) ElectricCyan else TextSecondary,
+                                            fontSize = 10.5.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (onToggleSmbWatchSync != null) {
+                                        Switch(
+                                            checked = playbackPreferences.smbWatchSyncEnabled,
+                                            onCheckedChange = onToggleSmbWatchSync,
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = ObsidianBg,
+                                                checkedTrackColor = ElectricCyan
+                                            )
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = ExpressiveIndigoContainer,
+                                    shape = RoundedCornerShape(9.dp),
+                                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .bouncyClickable(focusShape = RoundedCornerShape(9.dp), onClick = onSyncSmbWatchProgress)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(vertical = 8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Sync,
+                                            contentDescription = null,
+                                            tint = ElectricCyan,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Sync Watch Progress Now",
+                                            color = ElectricCyan,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -821,7 +968,7 @@ internal fun AppUpdateDialog(
 @Composable
 internal fun SmbBackupImportDialog(
     smbShares: List<SmbShareConfig>,
-    onImportJson: suspend (String) -> Result<String>,
+    onImportJson: suspend (rawJson: String, passphrase: String?) -> Result<String>,
     onOpenFolders: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -834,6 +981,9 @@ internal fun SmbBackupImportDialog(
     var browsePath by remember { mutableStateOf("") }
     var browseEntries by remember { mutableStateOf<List<SmbRemoteEntry>>(emptyList()) }
     var loadingDir by remember { mutableStateOf(false) }
+
+    var pendingEncryptedJson by remember { mutableStateOf<String?>(null) }
+    var decryptPassphrase by remember { mutableStateOf("") }
 
     var importing by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
@@ -869,6 +1019,29 @@ internal fun SmbBackupImportDialog(
         loadingDir = false
     }
 
+    fun attemptDecode(rawJson: String, passphrase: String?) {
+        scope.launch {
+            importing = true
+            errorText = null
+            val importRes = onImportJson(rawJson, passphrase)
+            importRes.onSuccess { summary ->
+                pendingEncryptedJson = null
+                decryptPassphrase = ""
+                statusText = summary
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                statusText = null
+                if (err is BackupPassphraseRequiredException) {
+                    pendingEncryptedJson = rawJson
+                    errorText = "This backup is encrypted. Enter your passphrase below to decrypt."
+                } else {
+                    errorText = "Import failed: ${err.message ?: "invalid backup file"}"
+                }
+            }
+            importing = false
+        }
+    }
+
     fun triggerImport(share: SmbShareConfig, relativePath: String, fileName: String) {
         if (importing) return
         scope.launch {
@@ -877,20 +1050,28 @@ internal fun SmbBackupImportDialog(
             statusText = "Reading $fileName from ${share.displayName}..."
             val textRes = SmbClientManager.readTextFile(share, relativePath)
             textRes.onSuccess { rawJson ->
-                val importRes = onImportJson(rawJson)
-                importRes.onSuccess { summary ->
-                    statusText = summary
-                }.onFailure { err ->
-                    if (err is CancellationException) throw err
+                if (BackupCrypto.isEncryptedEnvelope(rawJson)) {
+                    pendingEncryptedJson = rawJson
                     statusText = null
-                    errorText = "Import failed: ${err.message ?: "invalid backup file"}"
+                    errorText = "Encrypted backup detected. Enter your passphrase to restore."
+                    importing = false
+                } else {
+                    val importRes = onImportJson(rawJson, null)
+                    importRes.onSuccess { summary ->
+                        statusText = summary
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        statusText = null
+                        errorText = "Import failed: ${err.message ?: "invalid backup file"}"
+                    }
+                    importing = false
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 statusText = null
                 errorText = err.message ?: "Failed to read backup file from SMB share."
+                importing = false
             }
-            importing = false
         }
     }
 
@@ -945,7 +1126,47 @@ internal fun SmbBackupImportDialog(
                     }
                 }
 
-                if (smbShares.isEmpty()) {
+                if (pendingEncryptedJson != null) {
+                    val encPayload = pendingEncryptedJson!!
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(18.dp))
+                        Text("Enter backup passphrase", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedTextField(
+                        value = decryptPassphrase,
+                        onValueChange = { decryptPassphrase = it },
+                        label = { Text("Passphrase") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ElectricCyan,
+                            unfocusedBorderColor = HairlineBorder,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedLabelColor = ElectricCyan,
+                            unfocusedLabelColor = TextSecondary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ExpressiveFocusButton(
+                            text = if (importing) "Decrypting..." else "Decrypt & Restore",
+                            primary = true,
+                            enabled = !importing && decryptPassphrase.isNotBlank(),
+                            onClick = { attemptDecode(encPayload, decryptPassphrase) }
+                        )
+                        ExpressiveFocusButton(
+                            text = "Cancel",
+                            primary = false,
+                            enabled = !importing,
+                            onClick = {
+                                pendingEncryptedJson = null
+                                decryptPassphrase = ""
+                                errorText = null
+                            }
+                        )
+                    }
+                } else if (smbShares.isEmpty()) {
                     Text(
                         text = "No SMB shares connected yet. Connect a NAS or PC share in Folders, place notjustfin-backup.json inside it, and return here to restore with one click.",
                         color = TextSecondary,
@@ -1199,6 +1420,226 @@ internal fun SmbBackupImportDialog(
                 primary = false,
                 onClick = onDismiss
             )
+        }
+    )
+}
+
+@Composable
+internal fun SmbBackupExportDialog(
+    smbShares: List<SmbShareConfig>,
+    includeSmbPasswords: Boolean,
+    initialPassphrase: String?,
+    onExportToShare: suspend (share: SmbShareConfig, folderPath: String, includePasswords: Boolean, passphrase: String?) -> Result<String>,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var selectedShare by remember { mutableStateOf(smbShares.firstOrNull()) }
+    var subfolderPath by remember { mutableStateOf("") }
+    var encrypt by remember { mutableStateOf(!initialPassphrase.isNullOrBlank() || includeSmbPasswords) }
+    var passphrase by remember { mutableStateOf(initialPassphrase.orEmpty()) }
+    var includeCreds by remember { mutableStateOf(includeSmbPasswords) }
+    var exporting by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!exporting) onDismiss() },
+        containerColor = CarbonSurface,
+        shape = RoundedCornerShape(22.dp),
+        title = { Text("Export Backup to SMB Share", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (statusText != null) {
+                    Text(statusText!!, color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+                if (errorText != null) {
+                    Text(errorText!!, color = Color(0xFFFCA5A5), fontSize = 12.sp)
+                }
+                Text("TARGET SHARE", color = TextMuted, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
+                smbShares.forEach { share ->
+                    val isSelected = selectedShare?.id == share.id
+                    Surface(
+                        color = if (isSelected) ExpressiveIndigoContainer else CarbonElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (isSelected) ElectricCyan else HairlineBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bouncyClickable(enabled = !exporting, focusShape = RoundedCornerShape(10.dp)) {
+                                selectedShare = share
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            Icon(Icons.Default.Storage, contentDescription = null, tint = if (isSelected) ElectricCyan else CinemaAmber, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(share.displayName, color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text("${share.host}/${share.shareName}", color = TextSecondary, fontSize = 10.5.sp)
+                            }
+                            if (isSelected) {
+                                Icon(Icons.Default.Check, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = subfolderPath,
+                    onValueChange = { subfolderPath = it },
+                    label = { Text("Subfolder (optional, blank = share root)") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = ElectricCyan,
+                        unfocusedBorderColor = HairlineBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedLabelColor = ElectricCyan,
+                        unfocusedLabelColor = TextSecondary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Include passwords & server tokens", color = TextSecondary, fontSize = 12.sp)
+                    Switch(
+                        checked = includeCreds,
+                        onCheckedChange = {
+                            includeCreds = it
+                            if (it) encrypt = true
+                        },
+                        colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBg, checkedTrackColor = CinemaAmber)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Encrypt with passphrase (AES-256)", color = TextSecondary, fontSize = 12.sp)
+                    Switch(
+                        checked = encrypt,
+                        onCheckedChange = { encrypt = it },
+                        colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBg, checkedTrackColor = ElectricCyan)
+                    )
+                }
+                if (encrypt) {
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it },
+                        label = { Text("Passphrase") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ElectricCyan,
+                            unfocusedBorderColor = HairlineBorder,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedLabelColor = ElectricCyan,
+                            unfocusedLabelColor = TextSecondary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            ExpressiveFocusButton(
+                text = if (exporting) "Saving..." else "Save Backup",
+                primary = true,
+                enabled = !exporting && selectedShare != null && (!encrypt || passphrase.isNotBlank()),
+                onClick = {
+                    val share = selectedShare ?: return@ExpressiveFocusButton
+                    scope.launch {
+                        exporting = true
+                        errorText = null
+                        val res = onExportToShare(
+                            share,
+                            subfolderPath.trim(),
+                            includeCreds,
+                            if (encrypt) passphrase else null
+                        )
+                        res.onSuccess { msg -> statusText = msg }
+                            .onFailure { err ->
+                                if (err is CancellationException) throw err
+                                errorText = err.message ?: "Failed to save backup to SMB share."
+                            }
+                        exporting = false
+                    }
+                }
+            )
+        },
+        dismissButton = {
+            ExpressiveFocusButton(text = "Close", primary = false, enabled = !exporting, onClick = onDismiss)
+        }
+    )
+}
+
+@Composable
+internal fun BackupPassphraseDialog(
+    title: String = "Unlock Encrypted Backup",
+    errorText: String? = null,
+    onSubmit: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var passphrase by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CarbonSurface,
+        shape = RoundedCornerShape(22.dp),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Lock, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(20.dp))
+                Text(title, color = TextPrimary, fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Enter the passphrase used when this backup was exported.",
+                    color = TextSecondary,
+                    fontSize = 12.5.sp
+                )
+                if (errorText != null) {
+                    Text(errorText, color = Color(0xFFFCA5A5), fontSize = 12.sp)
+                }
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = { Text("Passphrase") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = ElectricCyan,
+                        unfocusedBorderColor = HairlineBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedLabelColor = ElectricCyan,
+                        unfocusedLabelColor = TextSecondary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            ExpressiveFocusButton(
+                text = "Decrypt & Restore",
+                primary = true,
+                enabled = passphrase.isNotBlank(),
+                onClick = { onSubmit(passphrase) }
+            )
+        },
+        dismissButton = {
+            ExpressiveFocusButton(text = "Cancel", primary = false, onClick = onDismiss)
         }
     )
 }

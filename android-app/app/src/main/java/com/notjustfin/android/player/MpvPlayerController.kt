@@ -260,8 +260,8 @@ class MpvPlayerController(
         MPVLib.setOptionString("sub-scale-by-window", "yes")
         MPVLib.setOptionString("embeddedfonts", "yes")
         MPVLib.setOptionString("sub-ass-vsfilter-aspect-compat", "yes")
-        if (File("/system/fonts").isDirectory) {
-            MPVLib.setOptionString("sub-fonts-dir", "/system/fonts")
+        resolveMpvFontsDir(appContext)?.let { fontsDir ->
+            MPVLib.setOptionString("sub-fonts-dir", fontsDir)
         }
         resolveMpvFontName("bold_sans")?.let { fontFamily ->
             MPVLib.setOptionString("sub-font", fontFamily)
@@ -1198,11 +1198,23 @@ class MpvPlayerController(
             return "$base · MPV $mode"
         }
 
+        private fun resolveMpvFontsDir(context: Context): String? {
+            val customDir = File(context.filesDir, "mpv_fonts")
+            val hasCustomFonts = customDir.isDirectory && customDir.listFiles()?.any { f ->
+                f.isFile && f.extension.lowercase(Locale.US) in setOf("ttf", "otf", "ttc")
+            } == true
+            if (hasCustomFonts) return customDir.absolutePath
+            return if (File("/system/fonts").isDirectory) "/system/fonts" else null
+        }
+
         private fun resolveFallbackAndroidFont(): String? {
             val candidates = listOf(
                 "/system/fonts/Roboto-Regular.ttf",
                 "/system/fonts/Roboto-Medium.ttf",
                 "/system/fonts/NotoSans-Regular.ttf",
+                "/system/fonts/NotoSansCJK-Regular.ttc",
+                "/system/fonts/NotoSansCJK-Regular.ttf",
+                "/system/fonts/DroidSansFallback.ttf",
                 "/system/fonts/DroidSans.ttf"
             )
             return candidates.firstOrNull { File(it).isFile }
@@ -1212,8 +1224,12 @@ class MpvPlayerController(
             return when (fontKey) {
                 "serif" -> if (File("/system/fonts/NotoSerif-Regular.ttf").isFile) "Noto Serif" else "Droid Serif"
                 "mono" -> if (File("/system/fonts/DroidSansMono.ttf").isFile) "Droid Sans Mono" else "monospace"
-                else -> resolveFallbackAndroidFont()?.let {
-                    if (it.contains("Roboto", ignoreCase = true)) "Roboto" else "Noto Sans"
+                else -> resolveFallbackAndroidFont()?.let { path ->
+                    when {
+                        path.contains("Roboto", ignoreCase = true) -> "Roboto"
+                        path.contains("NotoSansCJK", ignoreCase = true) -> "Noto Sans CJK JP"
+                        else -> "Noto Sans"
+                    }
                 }
             }
         }

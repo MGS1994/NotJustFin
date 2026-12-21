@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.WifiFind
 import androidx.compose.material3.AlertDialog
@@ -123,7 +124,8 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun SourceModeOnboardingScreen(
-    onSelectMode: (AppSourceMode) -> Unit
+    onSelectMode: (AppSourceMode) -> Unit,
+    onRestoreFromSmb: (() -> Unit)? = null
 ) {
     val isTv = LocalIsTv.current
     var focusedMode by remember { mutableStateOf(AppSourceMode.JELLYFIN) }
@@ -131,6 +133,7 @@ fun SourceModeOnboardingScreen(
     val jfFocus = remember { FocusRequester() }
     val smbFocus = remember { FocusRequester() }
     val bothFocus = remember { FocusRequester() }
+    val restoreFocus = remember { FocusRequester() }
 
     LaunchedEffect(isTv) {
         if (isTv) {
@@ -206,10 +209,51 @@ fun SourceModeOnboardingScreen(
                 .focusRequester(bothFocus)
                 .focusProperties {
                     up = smbFocus
+                    if (onRestoreFromSmb != null) down = restoreFocus
                 },
             onFocused = { focusedMode = AppSourceMode.BOTH },
             onClick = { onSelectMode(AppSourceMode.BOTH) }
         )
+
+        if (onRestoreFromSmb != null) {
+            Spacer(Modifier.height(14.dp))
+            val restoreShape = RoundedCornerShape(16.dp)
+            Surface(
+                color = CarbonElevated.copy(alpha = 0.6f),
+                shape = restoreShape,
+                border = BorderStroke(1.dp, CinemaAmber.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(restoreFocus)
+                    .focusProperties { up = bothFocus }
+                    .bouncyClickable(
+                        scaleDown = 0.97f,
+                        focusShape = restoreShape,
+                        focusScale = 1.02f,
+                        onClick = onRestoreFromSmb
+                    )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SettingsBackupRestore,
+                        contentDescription = null,
+                        tint = CinemaAmber,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Restore Backup from SMB Share",
+                        color = CinemaAmber,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
     }
 }
 

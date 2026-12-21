@@ -384,4 +384,204 @@ class NotJustFinEnhancementHelpersTest {
         assertEquals("second-share-uuid", merged.remappedMediaRecords[1].shareId)
         assertEquals("smb:second-share-uuid:Movies\\Test.mkv", merged.remappedMediaRecords[1].id)
     }
+
+    @Test
+    fun backupCodecRoundTripsJellyfinServersAndRedactsAccessTokensWhenExcluded() {
+        val jfServers = listOf(
+            BackupJellyfinServer(
+                serverUrl = "https://jf.example.com",
+                serverName = "Home Jellyfin",
+                username = "alex",
+                userId = "uid-123",
+                accessToken = "super-secret-jf-token",
+                deviceId = "dev-99"
+            )
+        )
+        val redactedJson = NotJustFinBackupCodec.encode(
+            playbackPreferences = PlaybackPreferences(),
+            seriesTrackPreferences = emptyMap(),
+            smbShares = emptyList(),
+            indexedFolders = emptyList(),
+            smbMediaRecords = emptyList(),
+            includeSmbPasswords = false,
+            jellyfinServers = jfServers
+        )
+        val decodedRedacted = NotJustFinBackupCodec.decode(redactedJson)
+        assertEquals(1, decodedRedacted.jellyfinServers.size)
+        assertEquals("https://jf.example.com", decodedRedacted.jellyfinServers[0].serverUrl)
+        assertEquals("alex", decodedRedacted.jellyfinServers[0].username)
+        assertEquals("", decodedRedacted.jellyfinServers[0].accessToken)
+
+        val fullJson = NotJustFinBackupCodec.encode(
+            playbackPreferences = PlaybackPreferences(),
+            seriesTrackPreferences = emptyMap(),
+            smbShares = emptyList(),
+            indexedFolders = emptyList(),
+            smbMediaRecords = emptyList(),
+            includeSmbPasswords = true,
+            jellyfinServers = jfServers
+        )
+        val decodedFull = NotJustFinBackupCodec.decode(fullJson)
+        assertEquals("super-secret-jf-token", decodedFull.jellyfinServers[0].accessToken)
+        assertEquals("dev-99", decodedFull.jellyfinServers[0].deviceId)
+    }
+
+    @Test
+    fun encryptedBackupRoundTripsAndRejectsMissingWrongOrTamperedPayloads() {
+        val prefs = PlaybackPreferences(preferredAudioLanguage = "jpn", smbWatchSyncEnabled = true)
+        val shares = listOf(
+            SmbShareConfig(
+                id = "s1",
+                displayName = "NAS",
+                host = "192.168.1.20",
+                shareName = "Anime",
+                username = "user",
+                password = "secret-nas-password"
+            )
+        )
+        val jfServers = listOf(
+            BackupJellyfinServer(
+                serverUrl = "http://192.168.1.20:8096",
+                serverName = "LAN Jellyfin",
+                username = "user",
+                userId = "u1",
+                accessToken = "jf-tok-abc",
+                deviceId = "d1"
+            )
+        )
+        val encrypted = NotJustFinBackupCodec.encodeEncrypted(
+            playbackPreferences = prefs,
+            seriesTrackPreferences = emptyMap(),
+            smbShares = shares,
+            indexedFolders = emptyList(),
+            smbMediaRecords = emptyList(),
+            includeSmbPasswords = true,
+            jellyfinServers = jfServers,
+            passphrase = "correct-horse-battery-staple"
+        )
+        assertTrue(NotJustFinBackupCodec.isEncryptedBackup(encrypted))
+        assertFalse(encrypted.contains("secret-nas-password"))
+        assertFalse(encrypted.contains("jf-tok-abc"))
+
+        val decoded = NotJustFinBackupCodec.decode(encrypted, passphrase = "correct-horse-battery-staple")
+        assertEquals("secret-nas-password", decoded.smbShares.first().password)
+        assertEquals("jf-tok-abc", decoded.jellyfinServers.first().accessToken)
+        assertTrue(decoded.playbackPreferences.smbWatchSyncEnabled)
+
+        var missingPassCaught = false
+        try {
+            NotJustFinBackupCodec.decode(encrypted, passphrase = null)
+        } catch (_: BackupPassphraseRequiredException) {
+            missingPassCaught = true
+        }
+        assertTrue(missingPassCaught)
+
+        var wrongPassCaught = false
+        try {
+            NotJustFinBackupCodec.decode(encrypted, passphrase = "wrong-passphrase")
+        } catch (_: IllegalArgumentException) {
+            wrongPassCaught = true
+        }
+        assertTrue(wrongPassCaught)
+
+        val tampered = encrypted.replaceFirst("\"ciphertext\": \"", "\"ciphertext\": \"AAAA")
+        var tamperCaught = false
+        try {
+            NotJustFinBackupCodec.decode(tampered, passphrase = "correct-horse-battery-staple")
+        } catch (_: IllegalArgumentException) {
+            tamperCaught = true
+        }
+        assertTrue(tamperCaught)
+    }
+
+    @Test
+    fun smbBackupMergePlannerUpdatesPasswordWhenIncomingProvidesOne() {
+        val existing = listOf(
+            SmbShareConfig(
+                id = "local-id",
+                displayName = "NAS",
+                host = "nas.local",
+                shareName = "Media",
+                username = "user",
+                password = "old-password"
+            )
+        )
+        val incoming = listOf(
+            SmbShareConfig(
+                id = "remote-id",
+                displayName = "NAS",
+                host = "nas.local",
+                shareName = "Media",
+                username = "user",
+                password = "new-password"
+            )
+        )
+        val merged = SmbBackupMergePlanner.merge(existing, incoming, emptyList(), emptyList())
+        assertEquals(1, merged.mergedShares.size)
+        assertEquals("local-id", merged.mergedShares[0].id)
+        assertEquals("new-password", merged.mergedShares[0].password)
+    }
+
+    @Test
+    fun watchSyncCodecRoundTripsAndMergesByLastWriteWins() {
+        val local = listOf(
+            WatchSyncEntry(
+                shareHost = "192.168.1.10",
+                shareName = "Media",
+                relativePath = "Anime/Show/E01.mkv",
+                positionMs = 100_000L,
+                durationMs = 1_400_000L,
+                watched = false,
+                favorite = false,
+                updatedMs = 1_000L
+            ),
+            WatchSyncEntry(
+                shareHost = "192.168.1.10",
+                shareName = "Media",
+                relativePath = "Movies/Heat.mkv",
+                positionMs = 900_000L,
+                durationMs = 10_000_000L,
+                watched = false,
+                favorite = true,
+                updatedMs = 5_000L
+            )
+        )
+        val remote = listOf(
+            WatchSyncEntry(
+                shareHost = "192.168.1.10",
+                shareName = "media",
+                relativePath = "Anime\\Show\\E01.mkv",
+                positionMs = 1_350_000L,
+                durationMs = 1_400_000L,
+                watched = true,
+                favorite = true,
+                updatedMs = 2_000L
+            ),
+            WatchSyncEntry(
+                shareHost = "192.168.1.10",
+                shareName = "Media",
+                relativePath = "Movies/Heat.mkv",
+                positionMs = 200_000L,
+                durationMs = 10_000_000L,
+                watched = false,
+                favorite = false,
+                updatedMs = 3_000L
+            )
+        )
+
+        val encoded = WatchSyncCodec.encode(remote, updatedAtMs = 9_999L)
+        val decoded = WatchSyncCodec.decode(encoded)
+        assertEquals(2, decoded.entries.size)
+
+        val result = WatchSyncCodec.merge(local, decoded.entries)
+        assertEquals(1, result.localChangedCount)
+        assertEquals(1, result.remoteUpdatedCount)
+        assertEquals(1, result.remoteWins.size)
+        assertTrue(result.remoteWins.first().watched)
+        assertEquals(1_350_000L, result.remoteWins.first().positionMs)
+
+        val heat = result.mergedEntries.first { it.relativePath.contains("Heat") }
+        assertEquals(900_000L, heat.positionMs)
+        assertTrue(heat.favorite)
+    }
 }

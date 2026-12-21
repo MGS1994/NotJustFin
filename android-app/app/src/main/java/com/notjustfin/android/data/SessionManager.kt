@@ -52,7 +52,10 @@ data class PlaybackPreferences(
     val downloadWifiOnly: Boolean = false,
     val autoDeleteWatchedDownloads: Boolean = false,
     val scrobbleSmbEnabled: Boolean = true,
-    val scrobbleJellyfinEnabled: Boolean = true
+    val scrobbleJellyfinEnabled: Boolean = true,
+    val smbWatchSyncEnabled: Boolean = false,
+    val smbWatchSyncShareId: String = "",
+    val smbWatchSyncRelativePath: String = "notjustfin-watch-sync.json"
 )
 
 data class ScrobbleServiceSession(
@@ -269,7 +272,9 @@ class SessionManager(context: Context) {
                 subtitleFontKey = loaded.subtitleFontKey.ifNullOrBlank("bold_sans"),
                 dolbyVisionFallbackMode = loaded.dolbyVisionFallbackMode.ifNullOrBlank("auto"),
                 audioPassthroughMode = loaded.audioPassthroughMode.ifNullOrBlank("auto"),
-                playerEngineMode = loaded.playerEngineMode.ifNullOrBlank("auto")
+                playerEngineMode = loaded.playerEngineMode.ifNullOrBlank("auto"),
+                smbWatchSyncShareId = loaded.smbWatchSyncShareId.ifNullOrBlank(""),
+                smbWatchSyncRelativePath = loaded.smbWatchSyncRelativePath.ifNullOrBlank("notjustfin-watch-sync.json")
             )
         }.getOrDefault(PlaybackPreferences())
     }
