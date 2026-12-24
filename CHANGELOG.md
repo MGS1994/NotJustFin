@@ -2,6 +2,11 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.39.0 (2026-12-24)
+
+- feat(player): pass PiP mode state to player loaders and effects (`ab354e8`)
+- feat(player): add AB loop, night mode audio, and download queue features (`a1fde49`)
+
 ## v0.38.0 (2026-12-21)
 
 - fix(smb): handle blank safe names and import missing theme color (`093e7dd`)
