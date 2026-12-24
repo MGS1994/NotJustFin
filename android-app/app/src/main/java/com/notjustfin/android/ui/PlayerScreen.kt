@@ -431,7 +431,8 @@ fun PlayerScreen(
         effectivePlaybackPreferences = effectivePlaybackPreferences,
         sessionState = sessionState,
         itemState = itemState,
-        transport = transport
+        transport = transport,
+        isInPipMode = isInPipMode
     )
 
     PlayerProgressAndScrobbleEffects(

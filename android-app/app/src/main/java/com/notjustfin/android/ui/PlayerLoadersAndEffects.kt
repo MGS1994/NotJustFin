@@ -1186,7 +1186,8 @@ internal fun PlayerMpvSyncAndTimersEffects(
     effectivePlaybackPreferences: PlaybackPreferences,
     sessionState: PlayerSessionState,
     itemState: PlayerItemState,
-    transport: PlayerTransportCoordinator
+    transport: PlayerTransportCoordinator,
+    isInPipMode: Boolean = false
 ) {
     LaunchedEffect(isUsingMpv, itemState.mpvState) {
         if (!isUsingMpv) return@LaunchedEffect
