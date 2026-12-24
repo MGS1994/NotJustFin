@@ -495,7 +495,22 @@ fun NotJustFinApp(
                         downloads = offlineDownloads,
                         onBack = { vm.setShowDownloads(false) },
                         onPlayOffline = { rec -> vm.startPlayback(OfflineDownloadManager.toPlayableMediaItem(rec)) },
-                        onDeleteOrCancel = { id -> OfflineDownloadManager.cancelOrDeleteDownload(context, id) }
+                        onDeleteOrCancel = { id -> OfflineDownloadManager.cancelOrDeleteDownload(context, id) },
+                        storageCapBytes = state.playbackPreferences.offlineStorageCapBytes,
+                        keepNextEpisodes = state.playbackPreferences.offlineKeepNextEpisodes,
+                        onUpdateStorageCap = { cap ->
+                            vm.updatePlaybackPreferences(state.playbackPreferences.copy(offlineStorageCapBytes = cap))
+                            if (cap > 0L) {
+                                OfflineDownloadManager.pruneWatchedToFitCap(context, cap)
+                            }
+                        },
+                        onUpdateKeepNext = { count ->
+                            vm.updatePlaybackPreferences(state.playbackPreferences.copy(offlineKeepNextEpisodes = count))
+                        },
+                        onPauseDownload = { id -> OfflineDownloadManager.pauseDownload(context, id) },
+                        onResumeDownload = { id ->
+                            OfflineDownloadManager.resumeDownload(context, id, state.playbackPreferences.offlineStorageCapBytes)
+                        }
                     )
                     if (!isTv) {
                         CastMiniControllerBar(
@@ -529,7 +544,8 @@ fun NotJustFinApp(
                                 context = context,
                                 item = target,
                                 jellyfinSession = route.session,
-                                wifiOnly = state.playbackPreferences.downloadWifiOnly
+                                wifiOnly = state.playbackPreferences.downloadWifiOnly,
+                                capBytes = state.playbackPreferences.offlineStorageCapBytes
                             )
                             if (blockedMsg != null) {
                                 Toast.makeText(context, blockedMsg, Toast.LENGTH_LONG).show()
@@ -541,7 +557,8 @@ fun NotJustFinApp(
                                 context = context,
                                 episodes = seasonEpisodes,
                                 jellyfinSession = route.session,
-                                wifiOnly = state.playbackPreferences.downloadWifiOnly
+                                wifiOnly = state.playbackPreferences.downloadWifiOnly,
+                                capBytes = state.playbackPreferences.offlineStorageCapBytes
                             )
                             err ?: "Downloading $queued episode(s) in background"
                         },

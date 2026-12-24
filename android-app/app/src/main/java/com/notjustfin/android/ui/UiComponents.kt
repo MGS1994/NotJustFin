@@ -15,9 +15,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -67,6 +69,11 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -92,12 +99,14 @@ import com.notjustfin.android.ui.theme.TextPrimary
  * Tactile spring press scale + high-contrast Luminous White Android TV / Google TV D-pad focus halo.
  * Using pure luminous white strictly for TV focus ensures the remote cursor never blends into cyan or indigo fills.
  */
+@OptIn(ExperimentalFoundationApi::class)
 fun Modifier.bouncyClickable(
     scaleDown: Float = 0.955f,
     focusShape: Shape = RoundedCornerShape(16.dp),
     focusScale: Float = 1.045f,
     enabled: Boolean = true,
     onFocused: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ): Modifier = composed {
     val isTv = LocalIsTv.current
@@ -143,11 +152,30 @@ fun Modifier.bouncyClickable(
                 )
             }
         }
-        .clickable(
-            interactionSource = interactionSource,
-            indication = null,
-            enabled = enabled,
-            onClick = onClick
+        .then(
+            if (onLongClick != null) {
+                Modifier
+                    .onPreviewKeyEvent { ev ->
+                        if (enabled && ev.type == KeyEventType.KeyDown && ev.key == Key.Menu) {
+                            onLongClick()
+                            true
+                        } else false
+                    }
+                    .combinedClickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        enabled = enabled,
+                        onLongClick = onLongClick,
+                        onClick = onClick
+                    )
+            } else {
+                Modifier.clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    onClick = onClick
+                )
+            }
         )
 }
 

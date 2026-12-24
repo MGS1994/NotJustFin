@@ -688,6 +688,7 @@ internal fun HomeScreen(
                                             focusedItem = item
                                             focusedShelfLabel = "RECENTLY ADDED"
                                         },
+                                        onLongClick = { continueWatchingActionItem = item },
                                         onClick = { onSelect(item) }
                                     )
                                 }
@@ -754,6 +755,7 @@ internal fun HomeScreen(
                                             focusedItem = item
                                             focusedShelfLabel = "MOVIES"
                                         },
+                                        onLongClick = { continueWatchingActionItem = item },
                                         onClick = { onSelect(item) }
                                     )
                                 }
@@ -787,6 +789,7 @@ internal fun HomeScreen(
                                             focusedItem = item
                                             focusedShelfLabel = "SERIES"
                                         },
+                                        onLongClick = { continueWatchingActionItem = item },
                                         onClick = { onSelect(item) }
                                     )
                                 }
@@ -820,6 +823,7 @@ internal fun HomeScreen(
                                             focusedItem = item
                                             focusedShelfLabel = "MY LIST"
                                         },
+                                        onLongClick = { continueWatchingActionItem = item },
                                         onClick = { onSelect(item) }
                                     )
                                 }
@@ -986,6 +990,7 @@ internal fun HomeScreen(
                             ModernPosterCard(
                                 item = item,
                                 modifier = Modifier.width(posterWidth),
+                                onLongClick = { continueWatchingActionItem = item },
                                 onClick = { onSelect(item) }
                             )
                         }
@@ -1022,6 +1027,7 @@ internal fun HomeScreen(
                             ModernPosterCard(
                                 item = item,
                                 modifier = Modifier.width(posterWidth),
+                                onLongClick = { continueWatchingActionItem = item },
                                 onClick = { onSelect(item) }
                             )
                         }
@@ -1040,6 +1046,7 @@ internal fun HomeScreen(
                             ModernPosterCard(
                                 item = item,
                                 modifier = Modifier.width(posterWidth),
+                                onLongClick = { continueWatchingActionItem = item },
                                 onClick = { onSelect(item) }
                             )
                         }
@@ -1058,6 +1065,7 @@ internal fun HomeScreen(
                             ModernPosterCard(
                                 item = item,
                                 modifier = Modifier.width(posterWidth),
+                                onLongClick = { continueWatchingActionItem = item },
                                 onClick = { onSelect(item) }
                             )
                         }
@@ -2122,6 +2130,7 @@ internal fun ModernPosterCard(
     item: UnifiedMediaItem,
     modifier: Modifier = Modifier,
     onFocused: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val isTv = LocalIsTv.current
@@ -2132,6 +2141,7 @@ internal fun ModernPosterCard(
                 focusShape = cardShape,
                 focusScale = 1.05f,
                 onFocused = onFocused,
+                onLongClick = onLongClick,
                 onClick = onClick
             )
             .clip(cardShape)

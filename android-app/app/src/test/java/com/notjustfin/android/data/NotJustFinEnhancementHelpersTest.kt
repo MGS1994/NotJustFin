@@ -584,4 +584,84 @@ class NotJustFinEnhancementHelpersTest {
         assertEquals(900_000L, heat.positionMs)
         assertTrue(heat.favorite)
     }
+
+    @Test
+    fun abLoopControllerSetsSwapsClearsAndResolvesWrapAround() {
+        var state = AbLoopState()
+        assertFalse(state.isActive)
+        assertNull(AbLoopController.resolveLoopSeekTarget(state, 5_000L))
+
+        state = AbLoopController.setPointA(state, 10_000L)
+        assertEquals(10_000L, state.startMs)
+        assertFalse(state.isActive)
+
+        state = AbLoopController.setPointB(state, 15_000L)
+        assertTrue(state.isActive)
+        assertNull(AbLoopController.resolveLoopSeekTarget(state, 12_000L))
+        assertEquals(10_000L, AbLoopController.resolveLoopSeekTarget(state, 15_000L))
+        assertEquals(10_000L, AbLoopController.resolveLoopSeekTarget(state, 18_500L))
+
+        // Setting B before A swaps cleanly
+        val swapped = AbLoopController.setPointB(AbLoopController.setPointA(AbLoopState(), 20_000L), 8_000L)
+        assertTrue(swapped.isActive)
+        assertEquals(8_000L, swapped.startMs)
+        assertEquals(20_000L, swapped.endMs)
+
+        // Too-short span stays inactive
+        val tooShort = AbLoopController.setPointB(AbLoopController.setPointA(AbLoopState(), 10_000L), 10_200L)
+        assertFalse(tooShort.isActive)
+
+        val cleared = AbLoopController.clear()
+        assertFalse(cleared.isActive)
+        assertNull(cleared.startMs)
+        assertNull(cleared.endMs)
+    }
+
+    @Test
+    fun sleepFadeCalculatorFollowsEaseOutCurve() {
+        assertEquals(1f, SleepFadeCalculator.volumeMultiplier(60_000L), 0.001f)
+        assertEquals(1f, SleepFadeCalculator.volumeMultiplier(30_000L), 0.001f)
+        assertEquals(0.25f, SleepFadeCalculator.volumeMultiplier(15_000L), 0.001f)
+        assertEquals(0f, SleepFadeCalculator.volumeMultiplier(0L), 0.001f)
+        assertEquals(0f, SleepFadeCalculator.volumeMultiplier(-5_000L), 0.001f)
+    }
+
+    @Test
+    fun ambientFinishTimeFormatterHandlesSpeedAndRemainingLabels() {
+        val rem1x = AmbientFinishTimeFormatter.remainingDurationMs(positionMs = 0L, durationMs = 3_600_000L, playbackSpeed = 1.0f)
+        assertEquals(3_600_000L, rem1x)
+        assertEquals("1h 0m left", AmbientFinishTimeFormatter.formatRemainingLabel(rem1x))
+
+        val rem2x = AmbientFinishTimeFormatter.remainingDurationMs(positionMs = 0L, durationMs = 3_600_000L, playbackSpeed = 2.0f)
+        assertEquals(1_800_000L, rem2x)
+        assertEquals("30m left", AmbientFinishTimeFormatter.formatRemainingLabel(rem2x))
+        assertEquals("<1m left", AmbientFinishTimeFormatter.formatRemainingLabel(0L))
+
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        val finish = AmbientFinishTimeFormatter.formatFinishClock(
+            positionMs = 0L,
+            durationMs = 1_800_000L,
+            playbackSpeed = 1.0f,
+            nowMs = 0L,
+            timeZone = utc
+        )
+        assertTrue(finish.contains("12:30"))
+    }
+
+    @Test
+    fun offlineQuotaPlannerPrunesOnlyOldestWatchedCompletedItems() {
+        val entries = listOf(
+            QuotaDownloadEntry("unwatched-old", sizeBytes = 400L, isCompleted = true, isWatched = false, createdMs = 100L),
+            QuotaDownloadEntry("watched-old", sizeBytes = 300L, isCompleted = true, isWatched = true, createdMs = 200L),
+            QuotaDownloadEntry("watched-mid", sizeBytes = 300L, isCompleted = true, isWatched = true, createdMs = 300L),
+            QuotaDownloadEntry("downloading", sizeBytes = 500L, isCompleted = false, isWatched = true, createdMs = 50L)
+        )
+        // Unlimited cap never prunes
+        assertTrue(OfflineQuotaPlanner.selectWatchedIdsToPrune(entries, storageCapBytes = 0L, incomingBytes = 1000L).isEmpty())
+        // Under cap never prunes
+        assertTrue(OfflineQuotaPlanner.selectWatchedIdsToPrune(entries, storageCapBytes = 1_200L, incomingBytes = 100L).isEmpty())
+        // Over cap by 400 bytes prunes watched-old + watched-mid, NEVER unwatched-old or downloading
+        val pruned = OfflineQuotaPlanner.selectWatchedIdsToPrune(entries, storageCapBytes = 1_000L, incomingBytes = 400L)
+        assertEquals(listOf("watched-old", "watched-mid"), pruned)
+    }
 }

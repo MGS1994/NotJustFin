@@ -33,6 +33,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.notjustfin.android.MainActivity
+import com.notjustfin.android.data.AbLoopController
+import com.notjustfin.android.data.AbLoopState
 import com.notjustfin.android.data.ChapterInfo
 import com.notjustfin.android.data.JellyfinClient
 import com.notjustfin.android.data.PlaybackPreferences
@@ -62,6 +64,12 @@ internal fun handlePlayerPreviewKeyEvent(
     onPlayNext: ((UnifiedMediaItem) -> Unit)?
 ): Boolean {
     if (keyEvent.type != KeyEventType.KeyDown) return false
+    if (sessionState.ambientPauseVisible) {
+        sessionState.ambientPauseVisible = false
+        sessionState.showHud = true
+        sessionState.hudInteractionTick++
+        return true
+    }
     val drawerOpen = itemState.drawerTab != null
     val hasError = itemState.playerError != null
     return when (keyEvent.key) {
@@ -369,6 +377,7 @@ internal fun BoxScope.PlayerOverlaysLayer(
     isSkipPillVisible: Boolean,
     isUpNextVisible: Boolean,
     isEpisodeSession: Boolean,
+    chapters: List<ChapterInfo> = emptyList(),
     mainActivity: MainActivity?,
     focusRefs: PlayerFocusRefs,
     sessionState: PlayerSessionState,
@@ -438,6 +447,8 @@ internal fun BoxScope.PlayerOverlaysLayer(
         sleepRemainingMin = sessionState.sleepRemainingMin,
         qualityBadgeText = qualityBadgeText,
         hasActiveSub = hasActiveSub,
+        chapters = chapters,
+        abLoopState = itemState.abLoopState,
         playPauseFocusRequester = focusRefs.playPause,
         timelineFocusRequester = focusRefs.timeline,
         settingsFocusRequester = focusRefs.settings,
@@ -553,6 +564,27 @@ internal fun BoxScope.PlayerOverlaysLayer(
         onCancel = {
             itemState.upNextFocused = false
             itemState.upNextDismissed = true
+        }
+    )
+
+    PlayerAmbientPauseOverlay(
+        visible = sessionState.ambientPauseVisible && isTv && !isInPipMode && itemState.drawerTab == null && itemState.playerError == null,
+        title = initialItem.seriesName?.takeIf { it.isNotBlank() } ?: initialItem.name,
+        subtitle = if (!initialItem.seriesName.isNullOrBlank()) {
+            listOfNotNull(
+                if (initialItem.seasonNumber != null && initialItem.episodeNumber != null) {
+                    "S${initialItem.seasonNumber} E${initialItem.episodeNumber}"
+                } else null,
+                initialItem.name
+            ).joinToString(" · ").takeIf { it.isNotBlank() }
+        } else null,
+        remainingMs = remainingMs,
+        playbackSpeed = sessionState.playbackSpeed,
+        shiftTick = sessionState.ambientShiftTick,
+        onDismiss = {
+            sessionState.ambientPauseVisible = false
+            sessionState.showHud = true
+            sessionState.hudInteractionTick++
         }
     )
 
@@ -739,6 +771,37 @@ internal fun PlayerDrawerLayer(
             if (isUsingMpv) {
                 sessionState.toastLabel = if (next == 0L) "A/V Sync Reset" else String.format("Audio Sync %+d ms", next)
             }
+        },
+        isUsingMpv = isUsingMpv,
+        secondarySubTrackId = itemState.secondarySubTrackId,
+        onSelectSecondarySubtitle = { trackId ->
+            itemState.secondarySubTrackId = trackId
+            itemState.mpvController?.setSecondarySubtitleTrack(trackId)
+            sessionState.toastLabel = if (trackId == null) "Secondary subtitle off" else "Dual subtitle enabled"
+        },
+        onSwitchToMpvForDualSubs = {
+            transport.switchToBuiltInMpv("Dual Subtitles")
+            itemState.drawerTab = null
+        },
+        abLoopState = itemState.abLoopState,
+        onSetAbLoopA = {
+            val pos = transport.currentActivePositionMs().coerceAtLeast(0L)
+            itemState.abLoopState = AbLoopController.setPointA(itemState.abLoopState, pos)
+            sessionState.toastLabel = "Loop A set at ${formatDurationMs(pos)}"
+        },
+        onSetAbLoopB = {
+            val pos = transport.currentActivePositionMs().coerceAtLeast(0L)
+            val updated = AbLoopController.setPointB(itemState.abLoopState, pos)
+            itemState.abLoopState = updated
+            if (updated.isActive) {
+                sessionState.toastLabel = "Looping ${formatDurationMs(updated.startMs ?: 0L)} ↔ ${formatDurationMs(updated.endMs ?: 0L)}"
+            } else {
+                sessionState.toastLabel = "Loop B set — set A to start looping"
+            }
+        },
+        onClearAbLoop = {
+            itemState.abLoopState = AbLoopState()
+            sessionState.toastLabel = "A-B loop cleared"
         },
         onSelectEmbeddedAudio = { opt ->
             itemState.appliedAudioDisambiguation = true

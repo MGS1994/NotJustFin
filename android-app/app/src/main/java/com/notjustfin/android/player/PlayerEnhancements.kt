@@ -9,6 +9,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.view.Display
@@ -555,32 +556,85 @@ object TvFrameRateMatcher {
 }
 
 /**
- * Real-time dialogue boost / night loudness enhancer backed by Android's native LoudnessEnhancer DSP.
+ * Real-time dialogue boost / late-night dynamic range compression backed by Android's native
+ * LoudnessEnhancer and DynamicsProcessing DSP (API 28+).
  */
 class AudioBoostController {
     private var enhancer: LoudnessEnhancer? = null
+    private var dynamicsProcessing: DynamicsProcessing? = null
     private var attachedSessionId: Int = 0
 
-    fun applyBoost(audioSessionId: Int, boostDb: Int) {
+    fun applyBoost(audioSessionId: Int, boostDb: Int, nightMode: Boolean = false) {
         if (audioSessionId == 0) return
         runCatching {
-            if (boostDb <= 0) {
+            val effectiveBoost = when {
+                nightMode && boostDb <= 0 -> 4
+                else -> boostDb
+            }.coerceIn(0, 12)
+
+            if (effectiveBoost <= 0 && !nightMode) {
                 enhancer?.enabled = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    dynamicsProcessing?.enabled = false
+                }
                 return@runCatching
             }
-            if (enhancer == null || attachedSessionId != audioSessionId) {
+
+            if (attachedSessionId != audioSessionId) {
                 release()
-                enhancer = LoudnessEnhancer(audioSessionId)
                 attachedSessionId = audioSessionId
             }
-            enhancer?.setTargetGain(boostDb.coerceIn(0, 12) * 100)
-            enhancer?.enabled = true
+
+            if (effectiveBoost > 0) {
+                if (enhancer == null) {
+                    enhancer = LoudnessEnhancer(audioSessionId)
+                }
+                enhancer?.setTargetGain(effectiveBoost * 100)
+                enhancer?.enabled = true
+            } else {
+                enhancer?.enabled = false
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                if (nightMode) {
+                    if (dynamicsProcessing == null) {
+                        val config = DynamicsProcessing.Config.Builder(
+                            DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                            2,
+                            false, 0,
+                            false, 0,
+                            false, 0,
+                            true // Limiter keeps loud explosions / peaks gentle for late-night viewing
+                        ).build()
+                        val dp = DynamicsProcessing(0, audioSessionId, config)
+                        val limiter = DynamicsProcessing.Limiter(
+                            /* inUse = */ true,
+                            /* enabled = */ true,
+                            /* linkGroup = */ 0,
+                            /* attackTime = */ 2f,
+                            /* releaseTime = */ 120f,
+                            /* ratio = */ 8f,
+                            /* threshold = */ -10f,
+                            /* postGain = */ 3f
+                        )
+                        dp.setLimiterAllChannelsTo(limiter)
+                        dynamicsProcessing = dp
+                    }
+                    dynamicsProcessing?.enabled = true
+                } else {
+                    dynamicsProcessing?.enabled = false
+                }
+            }
         }
     }
 
     fun release() {
         runCatching { enhancer?.release() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { dynamicsProcessing?.release() }
+        }
         enhancer = null
+        dynamicsProcessing = null
         attachedSessionId = 0
     }
 }

@@ -882,6 +882,8 @@ internal fun PlayerHydrationEffect(
     itemState: PlayerItemState
 ) {
     LaunchedEffect(initialItem.id) {
+        itemState.abLoopState = com.notjustfin.android.data.AbLoopState()
+        itemState.secondarySubTrackId = null
         if (!isExternal && !isOffline && !isSmb && jellyfinSession != null && initialItem.jellyfinItem != null) {
             val auth = JellyfinClient.authHeader(jellyfinSession.deviceId, jellyfinSession.accessToken)
             val service = JellyfinClient.createService(jellyfinSession.serverUrl)

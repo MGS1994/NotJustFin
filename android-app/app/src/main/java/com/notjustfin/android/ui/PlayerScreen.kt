@@ -670,6 +670,7 @@ fun PlayerScreen(
             isSkipPillVisible = isSkipPillVisible,
             isUpNextVisible = isUpNextVisible,
             isEpisodeSession = isEpisodeSession,
+            chapters = chapters,
             mainActivity = mainActivity,
             focusRefs = focusRefs,
             sessionState = sessionState,

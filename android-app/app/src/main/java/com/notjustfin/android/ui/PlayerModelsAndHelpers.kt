@@ -376,6 +376,9 @@ internal class PlayerSessionState(
     var sleepOption by mutableStateOf(SleepTimerOption.OFF)
     var sleepEndMs by mutableLongStateOf(0L)
     var sleepRemainingMin by mutableIntStateOf(0)
+    var sleepFadeMultiplier by mutableFloatStateOf(1f)
+    var ambientPauseVisible by mutableStateOf(false)
+    var ambientShiftTick by mutableIntStateOf(0)
 
     var isPlaying by mutableStateOf(false)
     var isBuffering by mutableStateOf(true)
@@ -450,6 +453,8 @@ internal class PlayerItemState(
 
     var subtitleOffsetMs by mutableLongStateOf(0L)
     var audioOffsetMs by mutableLongStateOf(0L)
+    var abLoopState by mutableStateOf(com.notjustfin.android.data.AbLoopState())
+    var secondarySubTrackId by mutableStateOf<Int?>(null)
 
     var serverSegments by mutableStateOf<List<MediaSegmentInfo>>(emptyList())
     var autoSkippedIntro by mutableStateOf(false)

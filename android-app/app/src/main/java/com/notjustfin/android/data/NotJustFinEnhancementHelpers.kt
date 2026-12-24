@@ -944,3 +944,145 @@ object ExternalMediaUriHelper {
     }
 }
 
+/**
+ * Pure-JVM A-B dialogue loop state & wrap-around resolver for language learning and sync checks.
+ */
+data class AbLoopState(
+    val startMs: Long? = null,
+    val endMs: Long? = null
+) {
+    val isActive: Boolean
+        get() = startMs != null && endMs != null && endMs > startMs + MIN_LOOP_SPAN_MS
+
+    companion object {
+        const val MIN_LOOP_SPAN_MS = 500L
+    }
+}
+
+object AbLoopController {
+    fun setPointA(current: AbLoopState, positionMs: Long): AbLoopState {
+        val safePos = positionMs.coerceAtLeast(0L)
+        val validEnd = current.endMs?.takeIf { it > safePos + AbLoopState.MIN_LOOP_SPAN_MS }
+        return AbLoopState(startMs = safePos, endMs = validEnd)
+    }
+
+    fun setPointB(current: AbLoopState, positionMs: Long): AbLoopState {
+        val safePos = positionMs.coerceAtLeast(0L)
+        val start = current.startMs ?: return AbLoopState(startMs = safePos, endMs = null)
+        return if (safePos > start + AbLoopState.MIN_LOOP_SPAN_MS) {
+            current.copy(endMs = safePos)
+        } else {
+            // If user marks B before A, gracefully swap so the loop stays usable
+            AbLoopState(startMs = safePos, endMs = start)
+                .takeIf { it.isActive }
+                ?: AbLoopState(startMs = safePos, endMs = null)
+        }
+    }
+
+    fun clear(): AbLoopState = AbLoopState()
+
+    fun resolveLoopSeekTarget(state: AbLoopState, positionMs: Long): Long? {
+        if (!state.isActive) return null
+        val start = state.startMs ?: return null
+        val end = state.endMs ?: return null
+        return if (positionMs >= end) start else null
+    }
+}
+
+/**
+ * Smooth volume fade-out calculator over the final 30 seconds of a sleep timer.
+ */
+object SleepFadeCalculator {
+    const val DEFAULT_FADE_WINDOW_MS = 30_000L
+
+    fun volumeMultiplier(remainingMs: Long, fadeWindowMs: Long = DEFAULT_FADE_WINDOW_MS): Float {
+        if (fadeWindowMs <= 0L) return 1f
+        if (remainingMs <= 0L) return 0f
+        if (remainingMs >= fadeWindowMs) return 1f
+        val linear = (remainingMs.toFloat() / fadeWindowMs.toFloat()).coerceIn(0f, 1f)
+        // Ease-out curve feels more natural to human ears than a linear drop
+        return linear * linear
+    }
+}
+
+/**
+ * Formats estimated finish time and remaining duration for the OLED-safe ambient pause screen.
+ */
+object AmbientFinishTimeFormatter {
+    fun remainingDurationMs(positionMs: Long, durationMs: Long, playbackSpeed: Float): Long {
+        if (durationMs <= 0L) return 0L
+        val rawRemaining = (durationMs - positionMs).coerceAtLeast(0L)
+        val speed = playbackSpeed.coerceIn(0.25f, 3.0f)
+        return (rawRemaining / speed).toLong()
+    }
+
+    fun formatFinishClock(
+        positionMs: Long,
+        durationMs: Long,
+        playbackSpeed: Float,
+        nowMs: Long = System.currentTimeMillis(),
+        timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()
+    ): String {
+        val remMs = remainingDurationMs(positionMs, durationMs, playbackSpeed)
+        if (remMs <= 0L) return ""
+        val sdf = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).apply {
+            this.timeZone = timeZone
+        }
+        return sdf.format(java.util.Date(nowMs + remMs))
+    }
+
+    fun formatCurrentClock(
+        nowMs: Long = System.currentTimeMillis(),
+        timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()
+    ): String {
+        val sdf = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).apply {
+            this.timeZone = timeZone
+        }
+        return sdf.format(java.util.Date(nowMs))
+    }
+
+    fun formatRemainingLabel(remainingMs: Long): String {
+        val totalMin = ((remainingMs + 59_999L) / 60_000L).toInt().coerceAtLeast(0)
+        if (totalMin == 0) return "<1m left"
+        val hrs = totalMin / 60
+        val mins = totalMin % 60
+        return if (hrs > 0) "${hrs}h ${mins}m left" else "${mins}m left"
+    }
+}
+
+/**
+ * Pure-JVM planner that picks ONLY already-watched completed downloads (oldest first)
+ * to free space when a user-configured offline storage cap is exceeded.
+ */
+data class QuotaDownloadEntry(
+    val itemId: String,
+    val sizeBytes: Long,
+    val isCompleted: Boolean,
+    val isWatched: Boolean,
+    val createdMs: Long
+)
+
+object OfflineQuotaPlanner {
+    fun selectWatchedIdsToPrune(
+        entries: List<QuotaDownloadEntry>,
+        storageCapBytes: Long,
+        incomingBytes: Long = 0L
+    ): List<String> {
+        if (storageCapBytes <= 0L) return emptyList()
+        var projected = entries.filter { it.isCompleted }.sumOf { it.sizeBytes.coerceAtLeast(0L) } +
+            incomingBytes.coerceAtLeast(0L)
+        if (projected <= storageCapBytes) return emptyList()
+
+        val candidates = entries
+            .filter { it.isCompleted && it.isWatched && it.sizeBytes > 0L }
+            .sortedBy { it.createdMs }
+
+        val toDelete = mutableListOf<String>()
+        for (item in candidates) {
+            if (projected <= storageCapBytes) break
+            toDelete.add(item.itemId)
+            projected -= item.sizeBytes
+        }
+        return toDelete
+    }
+}

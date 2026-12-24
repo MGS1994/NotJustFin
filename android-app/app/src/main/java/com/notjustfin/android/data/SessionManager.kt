@@ -55,7 +55,12 @@ data class PlaybackPreferences(
     val scrobbleJellyfinEnabled: Boolean = true,
     val smbWatchSyncEnabled: Boolean = false,
     val smbWatchSyncShareId: String = "",
-    val smbWatchSyncRelativePath: String = "notjustfin-watch-sync.json"
+    val smbWatchSyncRelativePath: String = "notjustfin-watch-sync.json",
+    val nightModeAudioEnabled: Boolean = false,
+    val sleepTimerFadeEnabled: Boolean = true,
+    val tvAmbientPauseDimEnabled: Boolean = true,
+    val offlineStorageCapBytes: Long = 0L, // 0L = Unlimited
+    val offlineKeepNextEpisodes: Int = 0 // 0 = Off, 1..3
 )
 
 data class ScrobbleServiceSession(

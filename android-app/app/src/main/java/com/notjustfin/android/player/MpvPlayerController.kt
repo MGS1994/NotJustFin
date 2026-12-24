@@ -53,6 +53,7 @@ data class MpvPlaybackState(
     val bufferedMs: Long = 0L,
     val audioTracks: List<MpvTrackOption> = emptyList(),
     val subtitleTracks: List<MpvTrackOption> = emptyList(),
+    val secondarySid: Int? = null,
     val telemetry: MpvTelemetrySnapshot = MpvTelemetrySnapshot(),
     val errorMessage: String? = null,
     val errorDetail: String? = null
@@ -128,6 +129,12 @@ class MpvPlayerController(
 
     @Volatile
     private var pendingPrefs: PlaybackPreferences = PlaybackPreferences()
+
+    @Volatile
+    private var pendingVolumeMultiplier: Float = 1f
+
+    @Volatile
+    private var pendingSecondarySid: Int? = null
 
     @Volatile
     private var pendingSeekApplied = false
@@ -523,9 +530,11 @@ class MpvPlayerController(
                 if (prefs.preserveEmbeddedAssStyles) "no" else "strip"
             )
         }
-        // Dialogue boost via MPV native software volume (100%..200%, avoids lavfi since FFmpeg disables filters)
-        val gainDb = prefs.audioBoostDb.coerceIn(0, 12)
-        val targetVolume = (100.0 + gainDb * 8.33).coerceIn(100.0, 200.0)
+        // Dialogue boost + Night Mode via MPV native software volume (avoids lavfi since FFmpeg disables filters)
+        val nightBoost = if (prefs.nightModeAudioEnabled && prefs.audioBoostDb <= 0) 4 else prefs.audioBoostDb
+        val gainDb = nightBoost.coerceIn(0, 12)
+        val baseVolume = (100.0 + gainDb * 8.33).coerceIn(100.0, 200.0)
+        val targetVolume = (baseVolume * pendingVolumeMultiplier.coerceIn(0f, 1f)).coerceIn(0.0, 200.0)
         runCatching { MPVLib.setPropertyDouble("volume", targetVolume) }
         val spdifCodecs = buildAudioSpdifOption(
             mode = prefs.audioPassthroughMode,
@@ -540,7 +549,8 @@ class MpvPlayerController(
         )
         runCatching { MPVLib.setPropertyString("audio-channels", targetChannels) }
         runCatching {
-            MPVLib.setPropertyString("audio-normalize-downmix", if (targetChannels == "stereo") "yes" else "no")
+            val normalizeDownmix = targetChannels == "stereo" || prefs.nightModeAudioEnabled
+            MPVLib.setPropertyString("audio-normalize-downmix", if (normalizeDownmix) "yes" else "no")
         }
         if (prefs.preferredAudioLanguage != "auto") {
             val iso2 = LanguageCatalog.toIso2(prefs.preferredAudioLanguage)
@@ -578,6 +588,32 @@ class MpvPlayerController(
             if (!initialized || destroyed) return
             runCatching { MPVLib.setPropertyString("sid", "no") }
             refreshTracksAndTelemetryLocked()
+        }
+    }
+
+    fun setSecondarySubtitleTrack(trackId: Int?) {
+        pendingSecondarySid = trackId
+        synchronized(mpvLock) {
+            if (!initialized || destroyed) return
+            if (trackId == null) {
+                runCatching { MPVLib.setPropertyString("secondary-sid", "no") }
+            } else {
+                runCatching { MPVLib.setPropertyString("sub-visibility", "yes") }
+                runCatching { MPVLib.setPropertyInt("secondary-sub-pos", 12) }
+                runCatching { MPVLib.setPropertyInt("secondary-sid", trackId) }
+            }
+            updateState { it.copy(secondarySid = trackId) }
+        }
+    }
+
+    fun setSleepFadeMultiplier(multiplier: Float) {
+        val clamped = multiplier.coerceIn(0f, 1f)
+        pendingVolumeMultiplier = clamped
+        synchronized(mpvLock) {
+            if (!initialized || destroyed) return
+            val nightBoost = if (pendingPrefs.nightModeAudioEnabled && pendingPrefs.audioBoostDb <= 0) 4 else pendingPrefs.audioBoostDb
+            val baseVolume = (100.0 + nightBoost.coerceIn(0, 12) * 8.33).coerceIn(100.0, 200.0)
+            runCatching { MPVLib.setPropertyDouble("volume", (baseVolume * clamped).coerceIn(0.0, 200.0)) }
         }
     }
 

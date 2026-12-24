@@ -68,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.notjustfin.android.data.AbLoopState
 import com.notjustfin.android.data.ChapterInfo
 import com.notjustfin.android.data.JellyfinItem
 import com.notjustfin.android.data.PlaybackPreferences
@@ -156,7 +157,15 @@ internal fun PlayerSettingsDrawer(
     pickedLocalSubName: String? = null,
     onPickLocalSubtitle: (() -> Unit)? = null,
     audioOffsetMs: Long = 0L,
-    onUpdateAudioOffset: (Long) -> Unit = {}
+    onUpdateAudioOffset: (Long) -> Unit = {},
+    isUsingMpv: Boolean = false,
+    secondarySubTrackId: Int? = null,
+    onSelectSecondarySubtitle: (Int?) -> Unit = {},
+    onSwitchToMpvForDualSubs: () -> Unit = {},
+    abLoopState: AbLoopState = AbLoopState(),
+    onSetAbLoopA: () -> Unit = {},
+    onSetAbLoopB: () -> Unit = {},
+    onClearAbLoop: () -> Unit = {}
 ) {
     val closeFocusRequester = remember { FocusRequester() }
     val tabFocusRequesters = remember { List(3) { FocusRequester() } }
@@ -439,6 +448,54 @@ internal fun PlayerSettingsDrawer(
                                             )
                                         }
                                     }
+                                    item { DrawerSectionHeader("Dual Subtitles (Secondary)") }
+                                    if (isUsingMpv && embeddedSubtitleTracks.isNotEmpty()) {
+                                        item {
+                                            DrawerOptionRow(
+                                                label = "Secondary Subtitle: Off",
+                                                selected = secondarySubTrackId == null,
+                                                onClick = { onSelectSecondarySubtitle(null) }
+                                            )
+                                        }
+                                        items(embeddedSubtitleTracks, key = { "sec-sub-${it.mpvTrackId ?: it.trackIndex}" }) { opt ->
+                                            val tid = opt.mpvTrackId
+                                            if (tid != null) {
+                                                DrawerOptionRow(
+                                                    label = "Top · ${opt.label}",
+                                                    selected = secondarySubTrackId == tid,
+                                                    onClick = { onSelectSecondarySubtitle(tid) }
+                                                )
+                                            }
+                                        }
+                                    } else if (isUsingMpv) {
+                                        item {
+                                            Text(
+                                                text = "No secondary embedded subtitle tracks found for this video.",
+                                                color = TextSecondary,
+                                                fontSize = 11.sp,
+                                                lineHeight = 15.sp,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    } else {
+                                        item {
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    text = "Dual simultaneous subtitles (top + bottom) run on Built-in MPV.",
+                                                    color = TextSecondary,
+                                                    fontSize = 11.sp,
+                                                    lineHeight = 15.sp,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                                )
+                                                DrawerChipButton(
+                                                    label = "Switch to Built-in MPV",
+                                                    selected = false,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    onClick = onSwitchToMpvForDualSubs
+                                                )
+                                            }
+                                        }
+                                    }
                                 } else {
                                     item { DrawerSectionHeader("Subtitle Sync Delay") }
                                     item {
@@ -592,13 +649,24 @@ internal fun PlayerSettingsDrawer(
                                 if (activeCompressedPassthrough) {
                                     item {
                                         Text(
-                                            text = "Dialogue Boost & Speed (1.0x) are bypassed while HDMI bitstream passthrough is active.",
+                                            text = "Dialogue Boost, Night Mode & Speed (1.0x) are bypassed while HDMI bitstream passthrough is active.",
                                             color = TextSecondary,
                                             fontSize = 11.sp,
                                             lineHeight = 15.sp,
                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                                         )
                                     }
+                                }
+                                item {
+                                    DrawerOptionRow(
+                                        label = "Night Mode (Dynamic Volume Compression)",
+                                        selected = playbackPreferences.nightModeAudioEnabled,
+                                        onClick = {
+                                            val next = !playbackPreferences.nightModeAudioEnabled
+                                            onUpdatePreferences(playbackPreferences.copy(nightModeAudioEnabled = next))
+                                            onShowToast(if (next) "Night Mode On — loud peaks softened" else "Night Mode Off")
+                                        }
+                                    )
                                 }
 
                                 item { DrawerSectionHeader("Audio / Video Sync") }
@@ -638,6 +706,41 @@ internal fun PlayerSettingsDrawer(
                                             lineHeight = 15.sp,
                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                                         )
+                                    }
+                                }
+
+                                item { DrawerSectionHeader("A-B Dialogue Loop") }
+                                item {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                            DrawerChipButton(
+                                                label = abLoopState.startMs?.let { "A · ${formatDurationMs(it)}" } ?: "Set A",
+                                                selected = abLoopState.startMs != null,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = onSetAbLoopA
+                                            )
+                                            DrawerChipButton(
+                                                label = abLoopState.endMs?.let { "B · ${formatDurationMs(it)}" } ?: "Set B",
+                                                selected = abLoopState.endMs != null,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = onSetAbLoopB
+                                            )
+                                            DrawerChipButton(
+                                                label = "Clear",
+                                                selected = false,
+                                                modifier = Modifier.weight(0.75f),
+                                                onClick = onClearAbLoop
+                                            )
+                                        }
+                                        if (abLoopState.isActive) {
+                                            Text(
+                                                text = "Looping ${formatDurationMs(abLoopState.startMs ?: 0L)} ↔ ${formatDurationMs(abLoopState.endMs ?: 0L)}",
+                                                color = CinemaAmber,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 4.dp)
+                                            )
+                                        }
                                     }
                                 }
 
@@ -820,6 +923,31 @@ internal fun PlayerSettingsDrawer(
                                         selected = sleepOption == option,
                                         onClick = { onSelectSleepOption(option) }
                                     )
+                                }
+                                item { DrawerSectionHeader("Comfort & Screen Care") }
+                                item {
+                                    DrawerOptionRow(
+                                        label = "Gentle 30s Volume Fade-Out",
+                                        selected = playbackPreferences.sleepTimerFadeEnabled,
+                                        onClick = {
+                                            val next = !playbackPreferences.sleepTimerFadeEnabled
+                                            onUpdatePreferences(playbackPreferences.copy(sleepTimerFadeEnabled = next))
+                                            onShowToast(if (next) "Sleep fade-out enabled" else "Sleep fade-out off")
+                                        }
+                                    )
+                                }
+                                if (isTv) {
+                                    item {
+                                        DrawerOptionRow(
+                                            label = "OLED Ambient Pause Dim (20s idle)",
+                                            selected = playbackPreferences.tvAmbientPauseDimEnabled,
+                                            onClick = {
+                                                val next = !playbackPreferences.tvAmbientPauseDimEnabled
+                                                onUpdatePreferences(playbackPreferences.copy(tvAmbientPauseDimEnabled = next))
+                                                onShowToast(if (next) "Ambient pause dim on" else "Ambient pause dim off")
+                                            }
+                                        )
+                                    }
                                 }
                             }
 

@@ -95,6 +95,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -122,6 +124,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.notjustfin.android.data.AbLoopState
+import com.notjustfin.android.data.AmbientFinishTimeFormatter
+import com.notjustfin.android.data.ChapterInfo
 import com.notjustfin.android.data.UnifiedMediaItem
 import com.notjustfin.android.player.CinemaFormatBadge
 import com.notjustfin.android.player.CinemaVideoBadge
@@ -636,6 +641,8 @@ internal fun PlayerCinemaHud(
     sleepRemainingMin: Int,
     qualityBadgeText: String,
     hasActiveSub: Boolean,
+    chapters: List<ChapterInfo> = emptyList(),
+    abLoopState: AbLoopState = AbLoopState(),
     playPauseFocusRequester: FocusRequester,
     timelineFocusRequester: FocusRequester,
     settingsFocusRequester: FocusRequester,
@@ -816,6 +823,21 @@ internal fun PlayerCinemaHud(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (abLoopState.isActive) {
+                            Surface(
+                                color = ElectricCyan.copy(alpha = 0.20f),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.72f))
+                            ) {
+                                Text(
+                                    text = "A↔B",
+                                    color = ElectricCyan,
+                                    fontSize = if (isTv) 12.sp else 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
                         if (!isTv) {
                             if (onOpenSyncPlay != null) {
                                 val syncActive = !syncPlayGroupName.isNullOrBlank()
@@ -1113,6 +1135,8 @@ internal fun PlayerCinemaHud(
                             durationMs = durationMs,
                             isTv = isTv,
                             isScrubbing = isScrubbing,
+                            chapters = chapters,
+                            abLoopState = abLoopState,
                             onScrub = onScrub,
                             onScrubEnd = onScrubEnd,
                             onTvScrubStep = onTvScrubStep,
@@ -2053,6 +2077,8 @@ internal fun CinemaSeekBar(
     modifier: Modifier = Modifier,
     isTv: Boolean = false,
     isScrubbing: Boolean = false,
+    chapters: List<ChapterInfo> = emptyList(),
+    abLoopState: AbLoopState = AbLoopState(),
     onTvScrubStep: ((Int) -> Unit)? = null,
     onTvScrubCommit: (() -> Unit)? = null,
     onTogglePlayPause: (() -> Unit)? = null,
@@ -2195,6 +2221,36 @@ internal fun CinemaSeekBar(
                         .fillMaxHeight()
                         .background(CinemaAmber)
                 )
+                if (durationMs > 0L && (chapters.isNotEmpty() || abLoopState.isActive)) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val safeDur = durationMs.coerceAtLeast(1L).toFloat()
+                        if (abLoopState.isActive) {
+                            val aMs = (abLoopState.startMs ?: 0L).coerceIn(0L, durationMs)
+                            val bMs = (abLoopState.endMs ?: 0L).coerceIn(0L, durationMs)
+                            val startX = (aMs.toFloat() / safeDur) * size.width
+                            val endX = (bMs.toFloat() / safeDur) * size.width
+                            if (endX > startX) {
+                                drawRect(
+                                    color = ElectricCyan.copy(alpha = 0.55f),
+                                    topLeft = Offset(startX, 0f),
+                                    size = Size(endX - startX, size.height)
+                                )
+                            }
+                        }
+                        val tickWidth = if (isTv) 3f else 2f
+                        chapters.forEach { ch ->
+                            val chMs = ch.startSeconds * 1000L
+                            if (chMs in 1_000L until (durationMs - 1_000L)) {
+                                val x = (chMs.toFloat() / safeDur) * size.width
+                                drawRect(
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    topLeft = Offset(x - tickWidth / 2f, 0f),
+                                    size = Size(tickWidth, size.height)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Row(
@@ -2224,6 +2280,102 @@ internal fun CinemaSeekBar(
                 val rest = (1f - progressFrac).coerceAtLeast(0f)
                 if (rest > 0.002f) {
                     Spacer(Modifier.weight(rest))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BoxScope.PlayerAmbientPauseOverlay(
+    visible: Boolean,
+    title: String,
+    subtitle: String?,
+    remainingMs: Long,
+    playbackSpeed: Float,
+    shiftTick: Int,
+    onDismiss: () -> Unit
+) {
+    val shiftPositions = listOf(
+        Pair(40.dp, 40.dp),
+        Pair(52.dp, 30.dp),
+        Pair(34.dp, 54.dp),
+        Pair(62.dp, 44.dp)
+    )
+    val (padStart, padBottom) = shiftPositions[kotlin.math.abs(shiftTick) % shiftPositions.size]
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(700)),
+        exit = fadeOut(animationSpec = tween(250)),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        val nowClock = remember(shiftTick) { AmbientFinishTimeFormatter.formatCurrentClock() }
+        val adjRemainingMs = remember(remainingMs, playbackSpeed) {
+            val safeRem = remainingMs.coerceAtLeast(0L)
+            AmbientFinishTimeFormatter.remainingDurationMs(positionMs = 0L, durationMs = safeRem, playbackSpeed = playbackSpeed)
+        }
+        val finishClock = remember(shiftTick, remainingMs, playbackSpeed) {
+            AmbientFinishTimeFormatter.formatFinishClock(
+                positionMs = 0L,
+                durationMs = remainingMs.coerceAtLeast(0L),
+                playbackSpeed = playbackSpeed
+            ).takeIf { it.isNotBlank() }
+        }
+        val remainingText = remember(adjRemainingMs) {
+            if (adjRemainingMs > 0L) AmbientFinishTimeFormatter.formatRemainingLabel(adjRemainingMs) else null
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.66f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+        ) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = padStart, bottom = padBottom, end = 48.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(ObsidianBg.copy(alpha = 0.72f))
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "PAUSED  ·  $nowClock",
+                    color = CinemaAmber,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.2.sp
+                )
+                Text(
+                    text = title,
+                    color = TextPrimary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        color = TextSecondary,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (finishClock != null && remainingText != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Ends at $finishClock  ·  $remainingText",
+                        color = TextMuted,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
         }

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
@@ -365,13 +366,22 @@ fun DownloadsScreen(
     downloads: Map<String, OfflineDownloadRecord>,
     onBack: () -> Unit,
     onPlayOffline: (OfflineDownloadRecord) -> Unit,
-    onDeleteOrCancel: (String) -> Unit
+    onDeleteOrCancel: (String) -> Unit,
+    storageCapBytes: Long = 0L,
+    keepNextEpisodes: Int = 0,
+    onUpdateStorageCap: (Long) -> Unit = {},
+    onUpdateKeepNext: (Int) -> Unit = {},
+    onPauseDownload: (String) -> Unit = {},
+    onResumeDownload: (String) -> Unit = {}
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val allList = remember(downloads) { downloads.values.sortedByDescending { it.createdMs } }
     val activeList = remember(allList) {
         allList.filter {
             it.status == OfflineDownloadRecord.STATUS_DOWNLOADING ||
                 it.status == OfflineDownloadRecord.STATUS_QUEUED ||
+                it.status == OfflineDownloadRecord.STATUS_PAUSED ||
+                it.status == OfflineDownloadRecord.STATUS_WAITING_WIFI ||
                 it.status == OfflineDownloadRecord.STATUS_FAILED
         }
     }
@@ -379,6 +389,7 @@ fun DownloadsScreen(
         allList.filter { it.status == OfflineDownloadRecord.STATUS_COMPLETED }
     }
     val usedBytes = remember(downloads) { OfflineDownloadManager.totalUsedBytes() }
+    val freeBytes = remember(downloads) { OfflineDownloadManager.deviceFreeBytes(context) }
 
     Column(
         modifier = Modifier
@@ -430,6 +441,121 @@ fun DownloadsScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+            }
+        }
+
+        // Storage & Smart Downloads Card
+        Surface(
+            color = CarbonSurface,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, HairlineBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 4.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (storageCapBytes > 0L) {
+                            "Used ${OfflineDownloadManager.formatBytes(usedBytes)} / ${OfflineDownloadManager.formatBytes(storageCapBytes)}"
+                        } else {
+                            "Used ${OfflineDownloadManager.formatBytes(usedBytes)} · Unlimited Cap"
+                        },
+                        color = TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "${OfflineDownloadManager.formatBytes(freeBytes)} free",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+                val barFrac = when {
+                    storageCapBytes > 0L -> (usedBytes.toFloat() / storageCapBytes.toFloat()).coerceIn(0f, 1f)
+                    usedBytes + freeBytes > 0L -> (usedBytes.toFloat() / (usedBytes + freeBytes).toFloat()).coerceIn(0f, 1f)
+                    else -> 0f
+                }
+                LinearProgressIndicator(
+                    progress = { barFrac },
+                    color = if (storageCapBytes > 0L && barFrac > 0.9f) Color(0xFFF59E0B) else CinemaAmber,
+                    trackColor = CarbonElevated,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Cap", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(34.dp))
+                    listOf(
+                        "Off" to 0L,
+                        "5 GB" to 5L * 1024L * 1024L * 1024L,
+                        "10 GB" to 10L * 1024L * 1024L * 1024L,
+                        "25 GB" to 25L * 1024L * 1024L * 1024L
+                    ).forEach { (label, bytes) ->
+                        val selected = storageCapBytes == bytes
+                        Surface(
+                            color = if (selected) CinemaAmber.copy(alpha = 0.22f) else CarbonElevated,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, if (selected) CinemaAmber else HairlineBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .bouncyClickable(focusShape = RoundedCornerShape(999.dp)) { onUpdateStorageCap(bytes) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 5.dp)) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) CinemaAmber else TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Next", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(34.dp))
+                    listOf("Off" to 0, "1 ep" to 1, "2 ep" to 2, "3 ep" to 3).forEach { (label, count) ->
+                        val selected = keepNextEpisodes == count
+                        Surface(
+                            color = if (selected) CinemaAmber.copy(alpha = 0.22f) else CarbonElevated,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, if (selected) CinemaAmber else HairlineBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .bouncyClickable(focusShape = RoundedCornerShape(999.dp)) { onUpdateKeepNext(count) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 5.dp)) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) CinemaAmber else TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = "Storage cap auto-prunes only completed, already-watched downloads (oldest first).",
+                    color = TextMuted,
+                    fontSize = 10.sp
+                )
             }
         }
 
@@ -491,6 +617,10 @@ fun DownloadsScreen(
                     }
                     items(activeList, key = { "act-${it.itemId}" }) { rec ->
                         val isFailed = rec.status == OfflineDownloadRecord.STATUS_FAILED
+                        val isPaused = rec.status == OfflineDownloadRecord.STATUS_PAUSED
+                        val isQueued = rec.status == OfflineDownloadRecord.STATUS_QUEUED
+                        val isWaitingWifi = rec.status == OfflineDownloadRecord.STATUS_WAITING_WIFI
+                        val canResumeInSession = OfflineDownloadManager.canResumeInSession(rec.itemId)
                         Surface(
                             color = CarbonSurface,
                             shape = RoundedCornerShape(16.dp),
@@ -540,7 +670,7 @@ fun DownloadsScreen(
                                     } else {
                                         LinearProgressIndicator(
                                             progress = { rec.progressFraction },
-                                            color = CinemaAmber,
+                                            color = if (isPaused || isWaitingWifi) TextSecondary else CinemaAmber,
                                             trackColor = CarbonElevated,
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -549,11 +679,17 @@ fun DownloadsScreen(
                                         )
                                         Spacer(Modifier.height(4.dp))
                                         val pct = (rec.progressFraction * 100f).toInt()
+                                        val statusPrefix = when {
+                                            isPaused -> "Paused · "
+                                            isQueued -> "Queued · "
+                                            isWaitingWifi -> "Waiting for Wi-Fi · "
+                                            else -> ""
+                                        }
                                         Text(
                                             text = if (rec.totalBytes > 0L) {
-                                                "$pct% · ${OfflineDownloadManager.formatBytes(rec.downloadedBytes)} / ${OfflineDownloadManager.formatBytes(rec.totalBytes)}"
+                                                "${statusPrefix}$pct% · ${OfflineDownloadManager.formatBytes(rec.downloadedBytes)} / ${OfflineDownloadManager.formatBytes(rec.totalBytes)}"
                                             } else {
-                                                "${OfflineDownloadManager.formatBytes(rec.downloadedBytes)} downloaded..."
+                                                "${statusPrefix}${OfflineDownloadManager.formatBytes(rec.downloadedBytes)} downloaded..."
                                             },
                                             color = TextSecondary,
                                             fontSize = 11.sp
@@ -561,6 +697,43 @@ fun DownloadsScreen(
                                     }
                                 }
                                 Spacer(Modifier.width(8.dp))
+                                if (!isPaused && !isFailed && !isWaitingWifi) {
+                                    Surface(
+                                        color = CarbonElevated,
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .bouncyClickable(focusShape = CircleShape) { onPauseDownload(rec.itemId) }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Pause,
+                                                contentDescription = "Pause",
+                                                tint = CinemaAmber,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                } else if (canResumeInSession) {
+                                    Surface(
+                                        color = CinemaAmber.copy(alpha = 0.22f),
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .bouncyClickable(focusShape = CircleShape) { onResumeDownload(rec.itemId) }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.PlayArrow,
+                                                contentDescription = "Resume",
+                                                tint = CinemaAmber,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                }
                                 Surface(
                                     color = CarbonElevated,
                                     shape = CircleShape,
@@ -671,14 +844,34 @@ fun DownloadsScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 3.dp)
                                     )
-                                    if (!rec.localSubtitlePath.isNullOrBlank()) {
-                                        Text(
-                                            text = "Includes offline subtitles",
-                                            color = CinemaAmber,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Medium,
+                                    val subCount = rec.allSubtitlePaths().size
+                                    val subBadge = when {
+                                        subCount > 1 -> "$subCount offline subtitles"
+                                        subCount == 1 -> "Includes offline subtitles"
+                                        else -> null
+                                    }
+                                    if (subBadge != null || rec.isWatched) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             modifier = Modifier.padding(top = 2.dp)
-                                        )
+                                        ) {
+                                            if (subBadge != null) {
+                                                Text(
+                                                    text = subBadge,
+                                                    color = CinemaAmber,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            }
+                                            if (rec.isWatched) {
+                                                Text(
+                                                    text = "Watched",
+                                                    color = TextMuted,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 Spacer(Modifier.width(8.dp))
@@ -910,7 +1103,27 @@ fun PlaybackPreferencesDialog(
                         checked = prefs.tvAutoFrameRate,
                         onCheckedChange = { onUpdate(prefs.copy(tvAutoFrameRate = it)) }
                     )
+                    PrefToggleRow(
+                        title = "OLED Ambient Pause Dim",
+                        subtitle = "Softly dim paused TV playback after 20s with clock & finish time",
+                        checked = prefs.tvAmbientPauseDimEnabled,
+                        onCheckedChange = { onUpdate(prefs.copy(tvAmbientPauseDimEnabled = it)) }
+                    )
                 }
+
+                PrefToggleRow(
+                    title = "Night Mode (Dynamic Volume Compression)",
+                    subtitle = "Soften sudden loud peaks while keeping dialogue clear at night",
+                    checked = prefs.nightModeAudioEnabled,
+                    onCheckedChange = { onUpdate(prefs.copy(nightModeAudioEnabled = it)) }
+                )
+
+                PrefToggleRow(
+                    title = "Gentle 30s Sleep Timer Fade-Out",
+                    subtitle = "Gradually lower volume during the final 30 seconds before pausing",
+                    checked = prefs.sleepTimerFadeEnabled,
+                    onCheckedChange = { onUpdate(prefs.copy(sleepTimerFadeEnabled = it)) }
+                )
 
                 PrefSectionTitle("Rewind / Forward Skip Intervals")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {

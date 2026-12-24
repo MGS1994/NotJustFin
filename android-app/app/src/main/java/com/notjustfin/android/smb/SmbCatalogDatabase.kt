@@ -76,7 +76,9 @@ data class OfflineDownloadRecord(
     val errorMessage: String? = null,
     val durationMs: Long = 0L,
     val positionMs: Long = 0L,
-    val createdMs: Long = System.currentTimeMillis()
+    val createdMs: Long = System.currentTimeMillis(),
+    val extraSubtitlesCsv: String = "",
+    val isWatched: Boolean = false
 ) {
     val progressFraction: Float
         get() = when {
@@ -85,9 +87,16 @@ data class OfflineDownloadRecord(
             else -> 0f
         }
 
+    fun allSubtitlePaths(): List<String> {
+        val extras = extraSubtitlesCsv.split('\n').map { it.trim() }.filter { it.isNotBlank() }
+        return (listOfNotNull(localSubtitlePath?.takeIf { it.isNotBlank() }) + extras).distinct()
+    }
+
     companion object {
         const val STATUS_QUEUED = "QUEUED"
         const val STATUS_DOWNLOADING = "DOWNLOADING"
+        const val STATUS_PAUSED = "PAUSED"
+        const val STATUS_WAITING_WIFI = "WAITING_WIFI"
         const val STATUS_COMPLETED = "COMPLETED"
         const val STATUS_FAILED = "FAILED"
     }
@@ -177,6 +186,10 @@ class SmbCatalogDatabase(context: Context) :
             runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_smb_media_title ON smb_media_items(title)") }
             runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_smb_media_series_title ON smb_media_items(series_title)") }
         }
+        if (oldVersion < 6) {
+            runCatching { db.execSQL("ALTER TABLE offline_downloads ADD COLUMN extra_subtitles_csv TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE offline_downloads ADD COLUMN is_watched INTEGER NOT NULL DEFAULT 0") }
+        }
     }
 
     private fun createOfflineDownloadsTable(db: SQLiteDatabase) {
@@ -206,7 +219,9 @@ class SmbCatalogDatabase(context: Context) :
                 error_message TEXT,
                 duration_ms INTEGER NOT NULL DEFAULT 0,
                 position_ms INTEGER NOT NULL DEFAULT 0,
-                created_ms INTEGER NOT NULL DEFAULT 0
+                created_ms INTEGER NOT NULL DEFAULT 0,
+                extra_subtitles_csv TEXT NOT NULL DEFAULT '',
+                is_watched INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -582,15 +597,21 @@ class SmbCatalogDatabase(context: Context) :
             put("duration_ms", r.durationMs)
             put("position_ms", r.positionMs)
             put("created_ms", r.createdMs)
+            put("extra_subtitles_csv", r.extraSubtitlesCsv)
+            put("is_watched", if (r.isWatched) 1 else 0)
         }
         writableDatabase.insertWithOnConflict("offline_downloads", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     @Synchronized
     fun updateDownloadPlaybackPosition(itemId: String, positionMs: Long, durationMs: Long) {
+        val existing = getDownloadById(itemId)
+        val effDuration = if (durationMs > 0L) durationMs else (existing?.durationMs ?: 0L)
+        val isComplete = effDuration > 30_000L && positionMs >= (effDuration * 0.90).toLong()
         val values = ContentValues().apply {
             put("position_ms", positionMs.coerceAtLeast(0L))
             if (durationMs > 0L) put("duration_ms", durationMs)
+            if (isComplete) put("is_watched", 1)
         }
         writableDatabase.update("offline_downloads", values, "item_id = ?", arrayOf(itemId))
     }
@@ -604,6 +625,10 @@ class SmbCatalogDatabase(context: Context) :
         fun optInt(col: String): Int? {
             val idx = c.getColumnIndex(col)
             return if (idx < 0 || c.isNull(idx)) null else c.getInt(idx)
+        }
+        fun optString(col: String): String {
+            val idx = c.getColumnIndex(col)
+            return if (idx < 0 || c.isNull(idx)) "" else c.getString(idx) ?: ""
         }
         return OfflineDownloadRecord(
             itemId = c.getString(c.getColumnIndexOrThrow("item_id")),
@@ -629,13 +654,15 @@ class SmbCatalogDatabase(context: Context) :
             errorMessage = c.getString(c.getColumnIndexOrThrow("error_message")),
             durationMs = c.getLong(c.getColumnIndexOrThrow("duration_ms")),
             positionMs = c.getLong(c.getColumnIndexOrThrow("position_ms")),
-            createdMs = c.getLong(c.getColumnIndexOrThrow("created_ms"))
+            createdMs = c.getLong(c.getColumnIndexOrThrow("created_ms")),
+            extraSubtitlesCsv = optString("extra_subtitles_csv"),
+            isWatched = (optInt("is_watched") ?: 0) == 1
         )
     }
 
     companion object {
         private const val DB_NAME = "notjustfin_smb_catalog.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
 
         @Volatile
         private var instance: SmbCatalogDatabase? = null

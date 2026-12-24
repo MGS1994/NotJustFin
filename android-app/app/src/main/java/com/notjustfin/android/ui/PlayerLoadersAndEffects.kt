@@ -34,6 +34,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import com.notjustfin.android.MainActivity
+import com.notjustfin.android.data.AbLoopController
 import com.notjustfin.android.data.JellyfinClient
 import com.notjustfin.android.data.OfflineDownloadManager
 import com.notjustfin.android.data.PlaybackPreferences
@@ -41,6 +42,7 @@ import com.notjustfin.android.data.PlaybackProgressPayload
 import com.notjustfin.android.data.ScrobbleManager
 import com.notjustfin.android.data.ServerSession
 import com.notjustfin.android.data.SessionManager
+import com.notjustfin.android.data.SleepFadeCalculator
 import com.notjustfin.android.data.SyncPlayManager
 import com.notjustfin.android.data.SyncPlayRemoteEvent
 import com.notjustfin.android.data.SyncPlayUiState
@@ -1005,11 +1007,17 @@ internal fun PlayerWindowAndEngineLifecycleEffects(
     LaunchedEffect(
         exoPlayer,
         effectivePlaybackPreferences.audioBoostDb,
+        effectivePlaybackPreferences.nightModeAudioEnabled,
         sessionState.isPlaying,
         itemState.activeCompressedPassthrough
     ) {
         val effectiveBoostDb = if (itemState.activeCompressedPassthrough) 0 else effectivePlaybackPreferences.audioBoostDb
-        sessionState.audioBoostController.applyBoost(exoPlayer.audioSessionId, effectiveBoostDb)
+        val effectiveNightMode = !itemState.activeCompressedPassthrough && effectivePlaybackPreferences.nightModeAudioEnabled
+        sessionState.audioBoostController.applyBoost(
+            audioSessionId = exoPlayer.audioSessionId,
+            boostDb = effectiveBoostDb,
+            nightMode = effectiveNightMode
+        )
     }
 
     DisposableEffect(lifecycleOwner, exoPlayer, isInPipMode, isUsingMpv) {
@@ -1303,23 +1311,95 @@ internal fun PlayerMpvSyncAndTimersEffects(
             sessionState.showBrightnessPill = false
         }
     }
-    LaunchedEffect(sessionState.sleepOption, sessionState.sleepEndMs) {
+    LaunchedEffect(
+        sessionState.sleepOption,
+        sessionState.sleepEndMs,
+        effectivePlaybackPreferences.sleepTimerFadeEnabled
+    ) {
+        fun restoreVolume() {
+            sessionState.sleepFadeMultiplier = 1f
+            runCatching { exoPlayer.volume = 1f }
+            itemState.mpvController?.setSleepFadeMultiplier(1f)
+        }
         if (sessionState.sleepOption == SleepTimerOption.OFF || sessionState.sleepOption.endOfVideo) {
             sessionState.sleepRemainingMin = 0
+            restoreVolume()
             return@LaunchedEffect
         }
-        while (sessionState.sleepEndMs > 0L) {
-            val leftMs = sessionState.sleepEndMs - System.currentTimeMillis()
-            if (leftMs <= 0L) {
-                transport.pauseActivePlayer()
-                sessionState.sleepOption = SleepTimerOption.OFF
-                sessionState.sleepEndMs = 0L
-                sessionState.sleepRemainingMin = 0
-                sessionState.toastLabel = "Sleep timer paused playback"
-                break
+        try {
+            while (sessionState.sleepEndMs > 0L) {
+                val leftMs = sessionState.sleepEndMs - System.currentTimeMillis()
+                if (leftMs <= 0L) {
+                    transport.pauseActivePlayer()
+                    restoreVolume()
+                    sessionState.sleepOption = SleepTimerOption.OFF
+                    sessionState.sleepEndMs = 0L
+                    sessionState.sleepRemainingMin = 0
+                    sessionState.toastLabel = "Sleep timer paused playback"
+                    break
+                }
+                val mult = if (effectivePlaybackPreferences.sleepTimerFadeEnabled) {
+                    SleepFadeCalculator.volumeMultiplier(leftMs)
+                } else 1f
+                if (sessionState.sleepFadeMultiplier != mult) {
+                    sessionState.sleepFadeMultiplier = mult
+                    runCatching { exoPlayer.volume = mult }
+                    itemState.mpvController?.setSleepFadeMultiplier(mult)
+                }
+                sessionState.sleepRemainingMin = ((leftMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+                delay(if (leftMs <= SleepFadeCalculator.DEFAULT_FADE_WINDOW_MS + 1_000L) 500L else 5_000L)
             }
-            sessionState.sleepRemainingMin = ((leftMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
-            delay(5_000)
+        } finally {
+            restoreVolume()
+        }
+    }
+    LaunchedEffect(exoPlayer, itemState.mpvController, sessionState.sleepFadeMultiplier) {
+        val mult = sessionState.sleepFadeMultiplier.coerceIn(0f, 1f)
+        runCatching { exoPlayer.volume = mult }
+        itemState.mpvController?.setSleepFadeMultiplier(mult)
+    }
+    LaunchedEffect(itemState.abLoopState, sessionState.isPlaying, initialItem.id) {
+        val loop = itemState.abLoopState
+        if (!loop.isActive || !sessionState.isPlaying) return@LaunchedEffect
+        while (itemState.abLoopState.isActive && sessionState.isPlaying) {
+            val pos = transport.currentActivePositionMs()
+            val target = AbLoopController.resolveLoopSeekTarget(itemState.abLoopState, pos)
+            if (target != null) {
+                transport.seekActivePlayer(target)
+                itemState.positionMs = target
+                itemState.latestPositionRef.set(target)
+            }
+            delay(250L)
+        }
+    }
+    LaunchedEffect(
+        isTv,
+        effectivePlaybackPreferences.tvAmbientPauseDimEnabled,
+        sessionState.isPlaying,
+        sessionState.isBuffering,
+        sessionState.showHud,
+        itemState.drawerTab,
+        isInPipMode,
+        itemState.playerError,
+        initialItem.id
+    ) {
+        val eligible = isTv &&
+            effectivePlaybackPreferences.tvAmbientPauseDimEnabled &&
+            !sessionState.isPlaying &&
+            !sessionState.isBuffering &&
+            !sessionState.showHud &&
+            itemState.drawerTab == null &&
+            !isInPipMode &&
+            itemState.playerError == null
+        if (!eligible) {
+            sessionState.ambientPauseVisible = false
+            return@LaunchedEffect
+        }
+        delay(20_000L)
+        sessionState.ambientPauseVisible = true
+        while (true) {
+            delay(60_000L)
+            sessionState.ambientShiftTick++
         }
     }
 }

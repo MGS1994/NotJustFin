@@ -852,6 +852,46 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
             ) {
                 OfflineDownloadManager.cancelOrDeleteDownload(getApplication(), finishedItem.id)
             }
+            val keepNext = currentState.playbackPreferences.offlineKeepNextEpisodes
+            if (keepNext > 0 && finishedItem.type.equals("Episode", ignoreCase = true)) {
+                runSuspendCatching {
+                    val orderedEpisodes = when {
+                        finishedItem.origin == MediaOrigin.SMB && finishedItem.smbSeriesKey != null -> {
+                            val sharesById = currentState.smbShares.associateBy { it.id }
+                            smbDb.getAllMediaItems()
+                                .filter { it.seriesKey == finishedItem.smbSeriesKey }
+                                .sortedWith(compareBy({ it.seasonNumber ?: 0 }, { it.episodeNumber ?: 0 }, { it.fileName }))
+                                .map { UnifiedMediaMapper.fromSmbRecord(it, sharesById[it.shareId]) }
+                        }
+                        currentState.session != null && finishedItem.jellyfinItem?.seriesId != null -> {
+                            val sess = currentState.session
+                            val jfEp = finishedItem.jellyfinItem
+                            val service = JellyfinClient.createService(sess.serverUrl)
+                            val auth = JellyfinClient.authHeader(sess.deviceId, sess.accessToken)
+                            service.getSeriesEpisodes(
+                                authHeader = auth,
+                                seriesId = jfEp.seriesId!!,
+                                userId = sess.userId,
+                                seasonId = null
+                            ).items
+                                .sortedWith(compareBy({ it.seasonNumber ?: 0 }, { it.episodeNumber ?: 0 }, { it.name }))
+                                .map { UnifiedMediaMapper.fromJellyfin(sess, it) }
+                        }
+                        else -> emptyList()
+                    }
+                    if (orderedEpisodes.isNotEmpty()) {
+                        OfflineDownloadManager.scheduleKeepNextEpisodes(
+                            context = getApplication(),
+                            currentItem = finishedItem,
+                            orderedEpisodes = orderedEpisodes,
+                            keepCount = keepNext,
+                            capBytes = currentState.playbackPreferences.offlineStorageCapBytes,
+                            wifiOnly = currentState.playbackPreferences.downloadWifiOnly,
+                            jellyfinSession = currentState.session
+                        )
+                    }
+                }
+            }
             refreshLibrary()
 
             val detailToRefresh = resolvedTarget ?: return@launch
