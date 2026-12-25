@@ -2,6 +2,10 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.42.0 (2026-12-25)
+
+- fix(session): prevent Gson null NPE in ServerSession.hashCode on upgrade from v0.40.0 (`3f61e49`)
+
 ## v0.41.0 (2026-12-25)
 
 - feat(smb): add toggle to auto-index indexed SMB folders on launch (`2fcec6b`)
