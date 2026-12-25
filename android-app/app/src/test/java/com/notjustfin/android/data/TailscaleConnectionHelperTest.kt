@@ -89,4 +89,28 @@ class TailscaleConnectionHelperTest {
         val lanHint = TailscaleConnectionHelper.tailscaleErrorHint("http://192.168.1.10:8096", "Timed out")
         assertEquals("Timed out", lanHint)
     }
+
+    @Test
+    fun legacyServerSessionGsonDeserializationDoesNotCrashOnHashCode() {
+        val legacyJson = """
+            {
+              "serverUrl": "http://192.168.1.10:8096",
+              "serverName": "Home Jellyfin",
+              "userId": "u1",
+              "username": "alex",
+              "accessToken": "tok-123",
+              "deviceId": "dev-1"
+            }
+        """.trimIndent()
+        val parsed = com.google.gson.Gson().fromJson(legacyJson, ServerSession::class.java)
+        // Before the fix, Kotlin's generated hashCode() threw NullPointerException on null primaryServerUrl/lanServerUrl/tailscaleServerUrl
+        val hash = parsed.hashCode()
+        assertEquals(hash, parsed.copy().hashCode())
+        assertTrue(parsed == parsed.copy())
+        assertTrue(parsed.toString().contains("Home Jellyfin"))
+        assertEquals("http://192.168.1.10:8096|u1", parsed.profileKey)
+        assertEquals("http://192.168.1.10:8096", parsed.safeLanServerUrl)
+        assertEquals("", parsed.safeTailscaleServerUrl)
+        assertFalse(parsed.isConnectedViaTailscale)
+    }
 }
