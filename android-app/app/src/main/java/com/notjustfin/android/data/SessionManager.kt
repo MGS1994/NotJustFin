@@ -56,6 +56,7 @@ data class PlaybackPreferences(
     val smbWatchSyncEnabled: Boolean = false,
     val smbWatchSyncShareId: String = "",
     val smbWatchSyncRelativePath: String = "notjustfin-watch-sync.json",
+    val autoIndexSmbOnLaunch: Boolean = false,
     val nightModeAudioEnabled: Boolean = false,
     val sleepTimerFadeEnabled: Boolean = true,
     val tvAmbientPauseDimEnabled: Boolean = true,

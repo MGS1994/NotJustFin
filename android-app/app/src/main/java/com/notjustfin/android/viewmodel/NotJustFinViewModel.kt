@@ -33,6 +33,7 @@ import com.notjustfin.android.data.SmbShareConfig
 import com.notjustfin.android.data.SyncPlayManager
 import com.notjustfin.android.data.SyncPlayRemoteEvent
 import com.notjustfin.android.data.SyncPlayUiState
+import com.notjustfin.android.data.TailscaleConnectionHelper
 import com.notjustfin.android.data.UnifiedMediaItem
 import com.notjustfin.android.data.UnifiedMediaMapper
 import com.notjustfin.android.data.UpdateDownloadProgress
@@ -224,6 +225,15 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
         val wantsSmb = mode == AppSourceMode.SMB || mode == AppSourceMode.BOTH
         if (wantsSmb && !hasAutoBackfilled) {
             hasAutoBackfilled = true
+            val state = _uiState.value
+            val shouldAutoIndex = state.playbackPreferences.autoIndexSmbOnLaunch &&
+                state.indexedFolders.isNotEmpty() &&
+                state.smbShares.isNotEmpty() &&
+                NetworkConnectivityHelper.isNetworkAvailable(getApplication())
+            if (shouldAutoIndex) {
+                triggerRescanAllSmb(silentOnError = true)
+                return
+            }
             viewModelScope.launch {
                 runSuspendCatching {
                     val updated = SmbLibraryScraper.backfillMissingMetadata(
@@ -349,6 +359,44 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
         refreshLibrary()
     }
 
+    fun updateProfileTailscaleUrl(profileKey: String, rawTailscaleUrl: String): Result<Unit> {
+        return runCatching {
+            val saved = sessionManager.loadSavedSessions()
+            val target = saved.firstOrNull { it.profileKey == profileKey }
+                ?: error("Profile not found.")
+            val trimmed = rawTailscaleUrl.trim()
+            val normalizedTailscale = if (trimmed.isBlank()) {
+                ""
+            } else {
+                TailscaleConnectionHelper.normalizeServerUrlWithDefaultPort(trimmed)
+            }
+            val primary = target.safePrimaryServerUrl
+            val lan = target.safeLanServerUrl
+            val updated = target.copy(
+                primaryServerUrl = primary,
+                lanServerUrl = lan,
+                tailscaleServerUrl = normalizedTailscale,
+                // If user removed Tailscale while actively connected via Tailscale, fall back to LAN/primary
+                serverUrl = if (normalizedTailscale.isBlank() && TailscaleConnectionHelper.isTailscaleUrl(target.serverUrl)) {
+                    lan.ifBlank { primary }
+                } else {
+                    target.serverUrl
+                }
+            )
+            sessionManager.saveSession(updated)
+            val allSaved = sessionManager.loadSavedSessions()
+            _uiState.update { state ->
+                state.copy(
+                    savedSessions = allSaved,
+                    session = if (state.session?.profileKey == profileKey) updated else state.session
+                )
+            }
+            if (_uiState.value.session?.profileKey == profileKey) {
+                refreshLibrary()
+            }
+        }
+    }
+
     fun updatePlaybackPreferences(next: PlaybackPreferences) {
         sessionManager.savePlaybackPreferences(next)
         _uiState.update { it.copy(playbackPreferences = next) }
@@ -422,7 +470,7 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun triggerRescanAllSmb() {
+    fun triggerRescanAllSmb(silentOnError: Boolean = false) {
         val currentShares = _uiState.value.smbShares.associateBy { it.id }
         scrapeJob?.cancel()
         scrapeJob = viewModelScope.launch {
@@ -452,7 +500,7 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.update {
                     it.copy(
                         scrapeProgress = SmbScrapeProgress(isRunning = false),
-                        loadError = err.message ?: "Unable to rescan SMB folders"
+                        loadError = if (silentOnError) it.loadError else (err.message ?: "Unable to rescan SMB folders")
                     )
                 }
             }
@@ -501,17 +549,52 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                 jellyfinFailed = true
             } else if (wantsJellyfin && activeSession != null) {
                 runCatching {
-                    val service = JellyfinClient.createService(activeSession.serverUrl)
-                    val auth = JellyfinClient.authHeader(activeSession.deviceId, activeSession.accessToken)
+                    val candidates = TailscaleConnectionHelper.candidateUrlsFor(activeSession)
+                    val resolvedUrl = if (candidates.size > 1) {
+                        TailscaleConnectionHelper.resolveReachableServerUrl(candidates)
+                            ?: error(
+                                TailscaleConnectionHelper.tailscaleErrorHint(
+                                    activeSession.safeTailscaleServerUrl,
+                                    "Could not reach ${activeSession.serverName} via LAN or Tailscale"
+                                )
+                            )
+                    } else {
+                        activeSession.serverUrl
+                    }
+                    val resolvedSession = if (resolvedUrl != activeSession.serverUrl) {
+                        val updated = activeSession.copy(
+                            serverUrl = resolvedUrl,
+                            primaryServerUrl = activeSession.safePrimaryServerUrl,
+                            lanServerUrl = activeSession.safeLanServerUrl,
+                            tailscaleServerUrl = activeSession.safeTailscaleServerUrl
+                        )
+                        withContext(Dispatchers.IO) {
+                            sessionManager.saveSession(updated)
+                        }
+                        val allSaved = withContext(Dispatchers.IO) { sessionManager.loadSavedSessions() }
+                        _uiState.update { state ->
+                            if (state.session?.profileKey == updated.profileKey) {
+                                state.copy(session = updated, savedSessions = allSaved)
+                            } else {
+                                state
+                            }
+                        }
+                        updated
+                    } else {
+                        activeSession
+                    }
+
+                    val service = JellyfinClient.createService(resolvedSession.serverUrl)
+                    val auth = JellyfinClient.authHeader(resolvedSession.deviceId, resolvedSession.accessToken)
                     coroutineScope {
                         val resumeDeferred = async(Dispatchers.IO) {
-                            service.getResumeItems(auth, activeSession.userId).items
-                                .map { UnifiedMediaMapper.fromJellyfin(activeSession, it) }
+                            service.getResumeItems(auth, resolvedSession.userId).items
+                                .map { UnifiedMediaMapper.fromJellyfin(resolvedSession, it) }
                         }
                         val nextUpDeferred = async(Dispatchers.IO) {
                             try {
-                                service.getNextUpItems(auth, activeSession.userId).items
-                                    .map { UnifiedMediaMapper.fromJellyfin(activeSession, it) }
+                                service.getNextUpItems(auth, resolvedSession.userId).items
+                                    .map { UnifiedMediaMapper.fromJellyfin(resolvedSession, it) }
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
@@ -519,13 +602,13 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                             }
                         }
                         val libraryDeferred = async(Dispatchers.IO) {
-                            service.getLibraryItems(auth, activeSession.userId).items
-                                .map { UnifiedMediaMapper.fromJellyfin(activeSession, it) }
+                            service.getLibraryItems(auth, resolvedSession.userId).items
+                                .map { UnifiedMediaMapper.fromJellyfin(resolvedSession, it) }
                         }
                         val collectionsDeferred = async(Dispatchers.IO) {
                             try {
-                                service.getCollections(auth, activeSession.userId).items
-                                    .map { UnifiedMediaMapper.fromJellyfin(activeSession, it) }
+                                service.getCollections(auth, resolvedSession.userId).items
+                                    .map { UnifiedMediaMapper.fromJellyfin(resolvedSession, it) }
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
@@ -542,7 +625,10 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                     if (err is CancellationException) throw err
                     jellyfinFailed = true
                     if (!wantsSmb || combinedLibrary.isEmpty()) {
-                        errorText = err.message ?: "Could not reach ${activeSession.serverName}"
+                        errorText = TailscaleConnectionHelper.tailscaleErrorHint(
+                            activeSession.serverUrl,
+                            err.message ?: "Could not reach ${activeSession.serverName}"
+                        )
                     }
                 }
             }

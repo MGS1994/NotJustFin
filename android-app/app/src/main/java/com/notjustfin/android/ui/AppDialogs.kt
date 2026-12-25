@@ -126,6 +126,7 @@ internal fun SourcesAndAccountDialog(
     onOpenFileOrUrl: (() -> Unit)? = null,
     onOpenSyncPlay: (() -> Unit)? = null,
     onOpenScrobbleSettings: (() -> Unit)? = null,
+    onSaveTailscaleFailoverUrl: ((profileKey: String, url: String) -> Result<Unit>)? = null,
     onDismiss: () -> Unit
 ) {
     var includeSmbPasswords by remember { mutableStateOf(false) }
@@ -229,17 +230,48 @@ internal fun SourcesAndAccountDialog(
                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp)
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${profile.username} · ${profile.serverName}",
+                                            color = if (isCurrent) CinemaAmber else TextPrimary,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (isCurrent && (profile.isConnectedViaTailscale || profile.hasFailover)) {
+                                            val isTs = profile.isConnectedViaTailscale
+                                            Surface(
+                                                color = if (isTs) Color(0xFF0E3B43) else Color(0xFF143525),
+                                                shape = RoundedCornerShape(6.dp),
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (isTs) Color(0xFF38BDF8).copy(alpha = 0.6f)
+                                                    else Color(0xFF4ADE80).copy(alpha = 0.5f)
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = if (isTs) "TAILSCALE" else profile.connectionRoute.label.uppercase(),
+                                                    color = if (isTs) Color(0xFF7DD3FC) else Color(0xFF86EFAC),
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    letterSpacing = 0.5.sp,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
-                                        text = "${profile.username} · ${profile.serverName}",
-                                        color = if (isCurrent) CinemaAmber else TextPrimary,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = profile.serverUrl,
-                                        color = TextSecondary,
+                                        text = if (isCurrent && profile.isConnectedViaTailscale) {
+                                            "Connected over Tailscale · ${profile.serverUrl}"
+                                        } else {
+                                            profile.serverUrl
+                                        },
+                                        color = if (isCurrent && profile.isConnectedViaTailscale) Color(0xFF7DD3FC) else TextSecondary,
                                         fontSize = 10.5.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -264,6 +296,76 @@ internal fun SourcesAndAccountDialog(
                                         tint = Color(0xFFF87171),
                                         modifier = Modifier.size(16.dp)
                                     )
+                                }
+                            }
+                        }
+
+                        if (isCurrent && onSaveTailscaleFailoverUrl != null) {
+                            var tailscaleDraft by remember(profile.profileKey, profile.safeTailscaleServerUrl) {
+                                mutableStateOf(profile.safeTailscaleServerUrl)
+                            }
+                            var tailscaleStatus by remember(profile.profileKey) { mutableStateOf<String?>(null) }
+                            var tailscaleError by remember(profile.profileKey) { mutableStateOf<String?>(null) }
+
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 2.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "Tailscale Failover URL (auto-switch off LAN)",
+                                    color = TextMuted,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    OutlinedTextField(
+                                        value = tailscaleDraft,
+                                        onValueChange = {
+                                            tailscaleDraft = it
+                                            tailscaleError = null
+                                            tailscaleStatus = null
+                                        },
+                                        placeholder = {
+                                            Text("http://100.x.y.z:8096", fontSize = 11.sp, color = TextMuted)
+                                        },
+                                        singleLine = true,
+                                        textStyle = androidx.compose.ui.text.TextStyle(
+                                            color = TextPrimary,
+                                            fontSize = 11.5.sp
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    ExpressiveFocusButton(
+                                        text = "Save",
+                                        primary = false,
+                                        onClick = {
+                                            onSaveTailscaleFailoverUrl(profile.profileKey, tailscaleDraft)
+                                                .onSuccess {
+                                                    tailscaleError = null
+                                                    tailscaleStatus = if (tailscaleDraft.isBlank()) {
+                                                        "Tailscale failover cleared."
+                                                    } else {
+                                                        "Saved — automatic LAN ↔ Tailscale failover active."
+                                                    }
+                                                }
+                                                .onFailure {
+                                                    tailscaleStatus = null
+                                                    tailscaleError = it.message ?: "Invalid URL."
+                                                }
+                                        }
+                                    )
+                                }
+                                tailscaleStatus?.let { msg ->
+                                    Text(msg, color = Color(0xFF7DD3FC), fontSize = 10.sp)
+                                }
+                                tailscaleError?.let { err ->
+                                    Text(err, color = Color(0xFFF87171), fontSize = 10.sp)
                                 }
                             }
                         }

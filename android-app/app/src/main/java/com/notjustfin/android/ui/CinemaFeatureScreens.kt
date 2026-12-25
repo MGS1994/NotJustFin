@@ -1229,6 +1229,14 @@ fun PlaybackPreferencesDialog(
                     checked = prefs.preserveEmbeddedAssStyles,
                     onCheckedChange = { onUpdate(prefs.copy(preserveEmbeddedAssStyles = it)) }
                 )
+
+                PrefSectionTitle("SMB Library")
+                PrefToggleRow(
+                    title = "Auto-Index SMB Folders on Launch",
+                    subtitle = "Automatically scan and scrape indexed SMB folders for new media whenever the app starts",
+                    checked = prefs.autoIndexSmbOnLaunch,
+                    onCheckedChange = { onUpdate(prefs.copy(autoIndexSmbOnLaunch = it)) }
+                )
             }
         },
         confirmButton = {
