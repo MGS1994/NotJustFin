@@ -2,6 +2,11 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.41.0 (2026-12-25)
+
+- feat(smb): add toggle to auto-index indexed SMB folders on launch (`2fcec6b`)
+- feat(tailscale): add automatic LAN <-> Tailscale failover and connected indicator (`6271a4e`)
+
 ## v0.40.0 (2026-12-25)
 
 - refactor(data): split enhancement helpers and extract backup/watch-sync repositories (`9380475`)
