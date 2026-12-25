@@ -1572,12 +1572,13 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun bypassSignatureAndInstall(context: Context) {
+        if (!BuildConfig.DEBUG) return
         val file = _uiState.value.updateProgress.downloadedFile ?: return
         if (!file.exists()) return
         val status = AppUpdater.launchApkInstaller(
             context = context,
             apkFile = file,
-            bypassSignatureCheck = true
+            bypassSignatureCheck = BuildConfig.DEBUG
         )
         _uiState.update { it.copy(installLaunchStatus = status) }
     }
@@ -1892,7 +1893,8 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
             val targetShare = shares.firstOrNull { it.id == targetShareId }
                 ?: shares.firstOrNull()
                 ?: error("No connected SMB share available for watch-progress sync.")
-            val syncPath = prefs.smbWatchSyncRelativePath.ifBlank { "notjustfin-watch-sync.json" }
+            val syncPath = SmbClientManager.sanitizeRelativePath(prefs.smbWatchSyncRelativePath)
+                .ifBlank { "notjustfin-watch-sync.json" }
 
             val sharesById = shares.associateBy { it.id }
             val localRecords = smbDb.getAllMediaItems()
@@ -1910,11 +1912,19 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
 
-            val remoteJson = SmbClientManager.readTextFile(targetShare, syncPath).getOrNull().orEmpty()
-            val remoteEntries = if (remoteJson.isNotBlank()) {
-                runCatching { WatchSyncCodec.decode(remoteJson).entries }.getOrDefault(emptyList())
-            } else {
+            val remoteJson = SmbClientManager.readTextFileOrNull(targetShare, syncPath).getOrThrow()
+            val remoteEntries = if (remoteJson == null) {
                 emptyList()
+            } else {
+                if (remoteJson.isBlank()) {
+                    error("Remote watch-sync file '$syncPath' is empty. Sync aborted to prevent overwriting watch history.")
+                }
+                runCatching { WatchSyncCodec.decode(remoteJson).entries }.getOrElse { err ->
+                    throw IllegalStateException(
+                        "Remote watch-sync file '$syncPath' is corrupted or unreadable (${err.message ?: "parse error"}). Sync aborted to prevent overwriting watch history.",
+                        err
+                    )
+                }
             }
 
             val mergeResult = WatchSyncCodec.merge(localEntries, remoteEntries)
@@ -1939,7 +1949,7 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             val encoded = WatchSyncCodec.encode(mergeResult.mergedEntries)
-            SmbClientManager.writeTextFile(targetShare, syncPath, encoded).getOrThrow()
+            SmbClientManager.writeTextFileAtomic(targetShare, syncPath, encoded).getOrThrow()
 
             if (mergeResult.localChangedCount > 0) {
                 withContext(Dispatchers.Main) {

@@ -1,6 +1,0 @@
-{
-  "name": "ReelFin",
-  "description": "A modern Jellyfin & Nova-style SMB2/SMB3 cinema streaming client for Android, Android TV & Google TV with Media3 FFmpeg all-codec playback, zero-key metadata scraping, offline downloads, and Quick Connect.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

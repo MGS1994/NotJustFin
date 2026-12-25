@@ -779,7 +779,18 @@ object SmbBackupMergePlanner {
 
         val remappedFolders = incomingFolders.map { folder ->
             val mappedShareId = shareIdRemap[folder.shareId] ?: folder.shareId
-            if (mappedShareId == folder.shareId) folder else folder.copy(shareId = mappedShareId)
+            if (mappedShareId == folder.shareId) {
+                folder
+            } else {
+                val remappedId = when {
+                    folder.id.startsWith("smb:${folder.shareId}:") ->
+                        "smb:$mappedShareId:${folder.id.removePrefix("smb:${folder.shareId}:")}"
+                    folder.id.startsWith("${folder.shareId}:") ->
+                        "$mappedShareId:${folder.id.removePrefix("${folder.shareId}:")}"
+                    else -> folder.id
+                }
+                folder.copy(id = remappedId, shareId = mappedShareId)
+            }
         }
 
         val remappedRecords = incomingRecords.map { record ->
@@ -820,9 +831,10 @@ object NetworkConnectivityHelper {
     }
 
     /**
-     * Strict unmetered Wi-Fi / Ethernet check for Wi-Fi-only downloads.
-     * Rejects metered Wi-Fi hotspots (`NET_CAPABILITY_NOT_METERED`) and fails closed (`false`)
-     * if ConnectivityManager or active network capabilities cannot be verified.
+     * Strict unmetered connectivity check for Wi-Fi-only downloads.
+     * Uses `!cm.isActiveNetworkMetered` (after verifying active connectivity) so VPN/Tailscale
+     * over Wi-Fi or Ethernet is allowed while metered cellular/hotspots remain blocked.
+     * Fails closed (`false`) if ConnectivityManager or active network capabilities cannot be verified.
      */
     fun isWifiOrEthernetConnected(context: Context): Boolean {
         return runCatching {
@@ -830,9 +842,10 @@ object NetworkConnectivityHelper {
                 ?: return false
             val network = cm.activeNetwork ?: return false
             val caps = cm.getNetworkCapabilities(network) ?: return false
-            val isWifiOrEth = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-            isWifiOrEth && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val hasSupportedTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            hasSupportedTransport && !cm.isActiveNetworkMetered
         }.getOrDefault(false)
     }
 }
