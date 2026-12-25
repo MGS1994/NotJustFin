@@ -225,6 +225,15 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
         val wantsSmb = mode == AppSourceMode.SMB || mode == AppSourceMode.BOTH
         if (wantsSmb && !hasAutoBackfilled) {
             hasAutoBackfilled = true
+            val state = _uiState.value
+            val shouldAutoIndex = state.playbackPreferences.autoIndexSmbOnLaunch &&
+                state.indexedFolders.isNotEmpty() &&
+                state.smbShares.isNotEmpty() &&
+                NetworkConnectivityHelper.isNetworkAvailable(getApplication())
+            if (shouldAutoIndex) {
+                triggerRescanAllSmb(silentOnError = true)
+                return
+            }
             viewModelScope.launch {
                 runSuspendCatching {
                     val updated = SmbLibraryScraper.backfillMissingMetadata(
@@ -461,7 +470,7 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun triggerRescanAllSmb() {
+    fun triggerRescanAllSmb(silentOnError: Boolean = false) {
         val currentShares = _uiState.value.smbShares.associateBy { it.id }
         scrapeJob?.cancel()
         scrapeJob = viewModelScope.launch {
@@ -491,7 +500,7 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.update {
                     it.copy(
                         scrapeProgress = SmbScrapeProgress(isRunning = false),
-                        loadError = err.message ?: "Unable to rescan SMB folders"
+                        loadError = if (silentOnError) it.loadError else (err.message ?: "Unable to rescan SMB folders")
                     )
                 }
             }
