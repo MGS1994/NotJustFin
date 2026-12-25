@@ -20,8 +20,7 @@ import com.notjustfin.android.data.OfflineDownloadManager
 import com.notjustfin.android.data.PersonInfo
 import com.notjustfin.android.data.PlaybackPreferences
 import com.notjustfin.android.data.PlaybackProgressPayload
-import com.notjustfin.android.data.BackupJellyfinServer
-import com.notjustfin.android.data.NotJustFinBackupCodec
+import com.notjustfin.android.data.BackupRepository
 import com.notjustfin.android.data.NotJustFinBackupImportSummary
 import com.notjustfin.android.data.ScrobbleManager
 import com.notjustfin.android.data.ScrobbleServiceSession
@@ -29,7 +28,6 @@ import com.notjustfin.android.data.SeriesTrackPreference
 import com.notjustfin.android.data.ServerSession
 import com.notjustfin.android.data.SessionManager
 import com.notjustfin.android.data.SimilarMediaScorer
-import com.notjustfin.android.data.SmbBackupMergePlanner
 import com.notjustfin.android.data.SmbPruneDiff
 import com.notjustfin.android.data.SmbShareConfig
 import com.notjustfin.android.data.SyncPlayManager
@@ -38,8 +36,7 @@ import com.notjustfin.android.data.SyncPlayUiState
 import com.notjustfin.android.data.UnifiedMediaItem
 import com.notjustfin.android.data.UnifiedMediaMapper
 import com.notjustfin.android.data.UpdateDownloadProgress
-import com.notjustfin.android.data.WatchSyncCodec
-import com.notjustfin.android.data.WatchSyncEntry
+import com.notjustfin.android.data.WatchSyncRepository
 import com.notjustfin.android.player.PlaybackPersistenceCoordinator
 import com.notjustfin.android.smb.IndexedSmbFolder
 import com.notjustfin.android.smb.OfflineDownloadRecord
@@ -148,6 +145,8 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
 
     val sessionManager = SessionManager(application)
     val smbDb: SmbCatalogDatabase = SmbCatalogDatabase.getInstance(application)
+    private val backupRepository = BackupRepository(sessionManager, smbDb)
+    private val watchSyncRepository = WatchSyncRepository(sessionManager, smbDb)
     val offlineDownloads: StateFlow<Map<String, OfflineDownloadRecord>> = OfflineDownloadManager.downloads
     val syncPlayState: StateFlow<SyncPlayUiState> = SyncPlayManager.state
 
@@ -1818,233 +1817,63 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
     suspend fun exportBackupJson(
         includeSmbPasswords: Boolean,
         passphrase: String? = null
-    ): String = withContext(Dispatchers.IO) {
-        val jellyfinServers = sessionManager.loadSavedSessions().map { s ->
-            BackupJellyfinServer(
-                serverUrl = s.serverUrl,
-                serverName = s.serverName,
-                username = s.username,
-                userId = s.userId,
-                accessToken = if (includeSmbPasswords) s.accessToken else "",
-                deviceId = if (includeSmbPasswords) s.deviceId else ""
-            )
-        }
-        val cleanPass = passphrase?.takeIf { it.isNotBlank() }
-        if (cleanPass != null) {
-            NotJustFinBackupCodec.encodeEncrypted(
-                playbackPreferences = _uiState.value.playbackPreferences,
-                seriesTrackPreferences = sessionManager.loadSeriesTrackPreferences(),
-                smbShares = sessionManager.loadSmbShares(),
-                indexedFolders = smbDb.getIndexedFolders(),
-                smbMediaRecords = smbDb.getAllMediaItems(),
-                includeSmbPasswords = includeSmbPasswords,
-                jellyfinServers = jellyfinServers,
-                passphrase = cleanPass
-            )
-        } else {
-            NotJustFinBackupCodec.encode(
-                playbackPreferences = _uiState.value.playbackPreferences,
-                seriesTrackPreferences = sessionManager.loadSeriesTrackPreferences(),
-                smbShares = sessionManager.loadSmbShares(),
-                indexedFolders = smbDb.getIndexedFolders(),
-                smbMediaRecords = smbDb.getAllMediaItems(),
-                includeSmbPasswords = includeSmbPasswords,
-                jellyfinServers = jellyfinServers
-            )
-        }
-    }
+    ): String = backupRepository.exportBackupJson(
+        playbackPreferences = _uiState.value.playbackPreferences,
+        includeSmbPasswords = includeSmbPasswords,
+        passphrase = passphrase
+    )
 
     suspend fun exportBackupToSmb(
         share: SmbShareConfig,
         folderRelativePath: String,
         includeSmbPasswords: Boolean,
         passphrase: String? = null
-    ): Result<String> = withContext(Dispatchers.IO) {
-        runSuspendCatching {
-            val json = exportBackupJson(
-                includeSmbPasswords = includeSmbPasswords,
-                passphrase = passphrase
-            )
-            val cleanFolder = SmbClientManager.sanitizeRelativePath(folderRelativePath)
-            val targetPath = if (cleanFolder.isBlank()) {
-                "notjustfin-backup.json"
-            } else {
-                "$cleanFolder\\notjustfin-backup.json"
-            }
-            SmbClientManager.writeTextFile(share, targetPath, json).getOrThrow()
-            val displayPath = "/${share.shareName}/" + targetPath.replace('\\', '/')
-            if (!passphrase.isNullOrBlank()) {
-                "Encrypted backup saved to $displayPath"
-            } else {
-                "Backup saved to $displayPath"
-            }
-        }
-    }
+    ): Result<String> = backupRepository.exportBackupToSmb(
+        playbackPreferences = _uiState.value.playbackPreferences,
+        share = share,
+        folderRelativePath = folderRelativePath,
+        includeSmbPasswords = includeSmbPasswords,
+        passphrase = passphrase
+    )
 
     /**
      * Two-way timestamp last-write-wins sync for SMB watch progress, watched status, and favorites
      * via `notjustfin-watch-sync.json` stored on a connected SMB share.
      */
-    suspend fun syncSmbWatchProgress(shareIdOverride: String? = null): Result<String> = withContext(Dispatchers.IO) {
-        runSuspendCatching {
-            val prefs = _uiState.value.playbackPreferences
-            val shares = sessionManager.loadSmbShares()
-            val targetShareId = shareIdOverride?.takeIf { it.isNotBlank() } ?: prefs.smbWatchSyncShareId
-            val targetShare = shares.firstOrNull { it.id == targetShareId }
-                ?: shares.firstOrNull()
-                ?: error("No connected SMB share available for watch-progress sync.")
-            val syncPath = SmbClientManager.sanitizeRelativePath(prefs.smbWatchSyncRelativePath)
-                .ifBlank { "notjustfin-watch-sync.json" }
-
-            val sharesById = shares.associateBy { it.id }
-            val localRecords = smbDb.getAllMediaItems()
-            val localEntries = localRecords.mapNotNull { rec ->
-                val share = sharesById[rec.shareId] ?: return@mapNotNull null
-                WatchSyncEntry(
-                    shareHost = share.host,
-                    shareName = share.shareName,
-                    relativePath = rec.relativePath,
-                    positionMs = rec.positionMs,
-                    durationMs = rec.durationMs,
-                    watched = rec.watched,
-                    favorite = rec.favorite,
-                    updatedMs = rec.updatedMs
-                )
+    suspend fun syncSmbWatchProgress(shareIdOverride: String? = null): Result<String> = runSuspendCatching {
+        val outcome = watchSyncRepository.syncSmbWatchProgress(
+            prefs = _uiState.value.playbackPreferences,
+            shareIdOverride = shareIdOverride
+        ).getOrThrow()
+        if (outcome.localChangedCount > 0) {
+            withContext(Dispatchers.Main) {
+                refreshLibrary()
             }
-
-            val remoteJson = SmbClientManager.readTextFileOrNull(targetShare, syncPath).getOrThrow()
-            val remoteEntries = if (remoteJson == null) {
-                emptyList()
-            } else {
-                if (remoteJson.isBlank()) {
-                    error("Remote watch-sync file '$syncPath' is empty. Sync aborted to prevent overwriting watch history.")
-                }
-                runCatching { WatchSyncCodec.decode(remoteJson).entries }.getOrElse { err ->
-                    throw IllegalStateException(
-                        "Remote watch-sync file '$syncPath' is corrupted or unreadable (${err.message ?: "parse error"}). Sync aborted to prevent overwriting watch history.",
-                        err
-                    )
-                }
-            }
-
-            val mergeResult = WatchSyncCodec.merge(localEntries, remoteEntries)
-            if (mergeResult.remoteWins.isNotEmpty()) {
-                val localByKey = localRecords.mapNotNull { rec ->
-                    val share = sharesById[rec.shareId] ?: return@mapNotNull null
-                    val key = "${share.host.trim().lowercase()}|${share.shareName.trim().lowercase()}|${SmbPruneDiff.normalizePath(rec.relativePath)}"
-                    key to rec
-                }.toMap()
-                for (win in mergeResult.remoteWins) {
-                    val rec = localByKey[win.syncKey()] ?: continue
-                    smbDb.upsertMediaItem(
-                        rec.copy(
-                            positionMs = win.positionMs,
-                            durationMs = if (win.durationMs > 0L) win.durationMs else rec.durationMs,
-                            watched = win.watched,
-                            favorite = win.favorite,
-                            updatedMs = win.updatedMs
-                        )
-                    )
-                }
-            }
-
-            val encoded = WatchSyncCodec.encode(mergeResult.mergedEntries)
-            SmbClientManager.writeTextFileAtomic(targetShare, syncPath, encoded).getOrThrow()
-
-            if (mergeResult.localChangedCount > 0) {
-                withContext(Dispatchers.Main) {
-                    refreshLibrary()
-                }
-            }
-            "Synced with ${targetShare.displayName}: ${mergeResult.localChangedCount} updated locally, ${mergeResult.remoteUpdatedCount} pushed."
         }
+        outcome.message
     }
 
     suspend fun importBackupJson(
         rawJson: String,
         passphrase: String? = null
-    ): Result<NotJustFinBackupImportSummary> = withContext(Dispatchers.IO) {
-        runSuspendCatching {
-            val payload = NotJustFinBackupCodec.decode(rawJson, passphrase = passphrase)
-
-            // Restore playback preferences & merge per-series track memory
-            sessionManager.savePlaybackPreferences(payload.playbackPreferences)
-            if (payload.seriesTrackPreferences.isNotEmpty()) {
-                val mergedTracks = sessionManager.loadSeriesTrackPreferences().toMutableMap()
-                mergedTracks.putAll(payload.seriesTrackPreferences)
-                sessionManager.saveSeriesTrackPreferences(mergedTracks)
+    ): Result<NotJustFinBackupImportSummary> = runSuspendCatching {
+        val outcome = backupRepository.importBackupJson(
+            rawJson = rawJson,
+            passphrase = passphrase
+        ).getOrThrow()
+        withContext(Dispatchers.Main) {
+            _uiState.update { state ->
+                state.copy(
+                    playbackPreferences = outcome.playbackPreferences,
+                    savedSessions = outcome.savedSessions,
+                    session = state.session ?: outcome.activeSession,
+                    smbShares = outcome.mergedShares,
+                    indexedFolders = outcome.indexedFolders,
+                    smbSetupDismissed = state.smbSetupDismissed || outcome.mergedShares.isNotEmpty()
+                )
             }
-
-            // Restore Jellyfin server sessions (when tokens are included) or prefill last server hints
-            val defaultDeviceId = sessionManager.getOrCreateDeviceId()
-            val fullJellyfinSessions = payload.jellyfinServers.mapNotNull { entry ->
-                if (entry.serverUrl.isBlank() || entry.userId.isBlank() || entry.accessToken.isBlank()) {
-                    null
-                } else {
-                    ServerSession(
-                        serverUrl = entry.serverUrl,
-                        serverName = entry.serverName.ifBlank { "Jellyfin" },
-                        userId = entry.userId,
-                        username = entry.username.ifBlank { "User" },
-                        accessToken = entry.accessToken,
-                        deviceId = entry.deviceId.ifBlank { defaultDeviceId }
-                    )
-                }
-            }
-            val updatedSessions = if (fullJellyfinSessions.isNotEmpty()) {
-                sessionManager.saveRestoredSessions(fullJellyfinSessions)
-            } else {
-                sessionManager.loadSavedSessions()
-            }
-            payload.jellyfinServers.firstOrNull()?.let { hint ->
-                if (hint.serverUrl.isNotBlank()) {
-                    sessionManager.saveLastServerHints(hint.serverUrl, hint.username)
-                }
-            }
-
-            // Merge SMB shares preserving local share IDs (when host+share match) and remapping folder/record IDs
-            val existingShares = sessionManager.loadSmbShares()
-            val mergeResult = SmbBackupMergePlanner.merge(
-                existingShares = existingShares,
-                incomingShares = payload.smbShares,
-                incomingFolders = payload.indexedFolders,
-                incomingRecords = payload.smbMediaRecords
-            )
-            if (payload.smbShares.isNotEmpty()) {
-                sessionManager.saveSmbShares(mergeResult.mergedShares)
-            }
-
-            // Restore remapped indexed SMB folders and SMB media records (including watch progress/favorites)
-            for (folder in mergeResult.remappedFolders) {
-                smbDb.upsertIndexedFolder(folder)
-            }
-            for (record in mergeResult.remappedMediaRecords) {
-                smbDb.upsertMediaItem(record)
-            }
-
-            val updatedFolders = smbDb.getIndexedFolders()
-            val currentActiveSession = sessionManager.loadSession()
-            withContext(Dispatchers.Main) {
-                _uiState.update { state ->
-                    state.copy(
-                        playbackPreferences = payload.playbackPreferences,
-                        savedSessions = updatedSessions,
-                        session = state.session ?: currentActiveSession,
-                        smbShares = mergeResult.mergedShares,
-                        indexedFolders = updatedFolders,
-                        smbSetupDismissed = state.smbSetupDismissed || mergeResult.mergedShares.isNotEmpty()
-                    )
-                }
-                refreshLibrary()
-            }
-
-            NotJustFinBackupImportSummary(
-                sharesRestored = payload.smbShares.size,
-                foldersRestored = mergeResult.remappedFolders.size,
-                mediaRecordsRestored = mergeResult.remappedMediaRecords.size,
-                seriesTrackPrefsRestored = payload.seriesTrackPreferences.size,
-                jellyfinServersRestored = payload.jellyfinServers.size
-            )
+            refreshLibrary()
         }
+        outcome.summary
     }
 }
