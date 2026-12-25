@@ -2,6 +2,11 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.40.0 (2026-12-25)
+
+- refactor(data): split enhancement helpers and extract backup/watch-sync repositories (`9380475`)
+- fix(sync,updater): harden SMB watch sync, VPN check, backup remap, and clean up repo (`1fd3ff4`)
+
 ## v0.39.0 (2026-12-24)
 
 - feat(player): pass PiP mode state to player loaders and effects (`ab354e8`)
