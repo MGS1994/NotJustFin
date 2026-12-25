@@ -240,7 +240,7 @@ object AppUpdater {
             return InstallLaunchStatus.INVALID_APK
         }
 
-        if (!bypassSignatureCheck) {
+        if (!bypassSignatureCheck || !BuildConfig.DEBUG) {
             val check = verifyApkCompatibility(context, apkFile)
             if (check != null) return check
         }

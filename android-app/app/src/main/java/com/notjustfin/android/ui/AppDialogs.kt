@@ -947,7 +947,7 @@ internal fun AppUpdateDialog(
         dismissButton = {
             if (!updateProgress.isDownloading) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (isSigMismatch && updateProgress.downloadedFile?.exists() == true) {
+                    if (BuildConfig.DEBUG && isSigMismatch && updateProgress.downloadedFile?.exists() == true) {
                         ExpressiveFocusButton(
                             text = "Try Anyway",
                             primary = false,

@@ -616,6 +616,135 @@ object SmbClientManager {
     }
 
     /**
+     * Reads a bounded UTF-8/BOM text file from an SMB share, returning `null` ONLY when the
+     * target file genuinely does not exist on the share. Real connection, permission, or read
+     * failures are surfaced via [Result.failure] so callers like watch-progress sync never
+     * mistake an unreadable remote file for an empty history.
+     */
+    suspend fun readTextFileOrNull(
+        share: SmbShareConfig,
+        relativePath: String,
+        maxBytes: Int = 8 * 1024 * 1024
+    ): Result<String?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safePath = sanitizeRelativePath(relativePath)
+            require(safePath.isNotBlank()) { "Target SMB file path is empty." }
+            val client = createClient()
+            try {
+                val connection = client.connect(share.host.trim(), share.port)
+                connection.use { conn ->
+                    val session = conn.authenticate(buildAuth(share))
+                    session.use { sess ->
+                        val diskShare = sess.connectShare(share.shareName.trim()) as? DiskShare
+                            ?: error("SMB share '${share.shareName}' is not accessible.")
+                        diskShare.use { ds ->
+                            if (!ds.fileExists(safePath)) return@runCatching null
+                            val smbFile = ds.openFile(
+                                safePath,
+                                EnumSet.of(AccessMask.GENERIC_READ),
+                                null,
+                                EnumSet.of(
+                                    SMB2ShareAccess.FILE_SHARE_READ,
+                                    SMB2ShareAccess.FILE_SHARE_WRITE,
+                                    SMB2ShareAccess.FILE_SHARE_DELETE
+                                ),
+                                SMB2CreateDisposition.FILE_OPEN,
+                                EnumSet.of(SMB2CreateOptions.FILE_SEQUENTIAL_ONLY)
+                            )
+                            val rawBytes = smbFile.use { file ->
+                                val size = file.getFileInformation(FileStandardInformation::class.java).endOfFile
+                                if (size <= 0L) {
+                                    error("Remote file '$safePath' is empty.")
+                                }
+                                if (size > maxBytes.toLong()) {
+                                    error("Remote file '$safePath' exceeds ${maxBytes / (1024 * 1024)} MB limit.")
+                                }
+                                val out = ByteArray(size.toInt())
+                                var offset = 0
+                                while (offset < out.size) {
+                                    val read = file.read(out, offset.toLong(), offset, out.size - offset)
+                                    if (read <= 0) break
+                                    offset += read
+                                }
+                                if (offset != out.size) {
+                                    throw IOException("Incomplete read of '$safePath' ($offset/${out.size} bytes).")
+                                }
+                                out
+                            }
+                            String(normalizeSubtitleBytes(rawBytes), Charsets.UTF_8)
+                        }
+                    }
+                }
+            } finally {
+                runCatching { client.close() }
+            }
+        }
+    }
+
+    /**
+     * Atomically writes a bounded UTF-8 text file to an SMB share by writing to `<path>.tmp`
+     * first and then renaming over `<path>`, preventing half-written/corrupt sync files.
+     */
+    suspend fun writeTextFileAtomic(
+        share: SmbShareConfig,
+        relativePath: String,
+        content: String,
+        maxBytes: Int = 8 * 1024 * 1024
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safePath = sanitizeRelativePath(relativePath)
+            require(safePath.isNotBlank()) { "Target SMB file path is empty." }
+            val tempPath = "$safePath.tmp"
+            val bytes = content.toByteArray(Charsets.UTF_8)
+            require(bytes.size <= maxBytes) { "File exceeds ${maxBytes / (1024 * 1024)} MB limit." }
+            val client = createClient()
+            try {
+                val connection = client.connect(share.host.trim(), share.port)
+                connection.use { conn ->
+                    val session = conn.authenticate(buildAuth(share))
+                    session.use { sess ->
+                        val diskShare = sess.connectShare(share.shareName.trim()) as? DiskShare
+                            ?: error("SMB share '${share.shareName}' is not accessible.")
+                        diskShare.use { ds ->
+                            try {
+                                val smbFile: SmbFile = ds.openFile(
+                                    tempPath,
+                                    EnumSet.of(AccessMask.GENERIC_WRITE, AccessMask.DELETE),
+                                    EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+                                    EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
+                                    SMB2CreateDisposition.FILE_OVERWRITE_IF,
+                                    EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)
+                                )
+                                smbFile.use { remoteFile ->
+                                    var offset = 0
+                                    val chunkSize = 64 * 1024
+                                    while (offset < bytes.size) {
+                                        val len = minOf(chunkSize, bytes.size - offset)
+                                        val written = remoteFile.write(bytes, offset.toLong(), offset, len)
+                                        if (written <= 0L) {
+                                            throw IOException("Failed to write temporary SMB file '$tempPath'.")
+                                        }
+                                        offset += written.toInt()
+                                    }
+                                    remoteFile.flush()
+                                    remoteFile.rename(safePath, true)
+                                }
+                            } catch (t: Throwable) {
+                                runCatching {
+                                    if (ds.fileExists(tempPath)) ds.rm(tempPath)
+                                }
+                                throw t
+                            }
+                        }
+                    }
+                }
+            } finally {
+                runCatching { client.close() }
+            }
+        }
+    }
+
+    /**
      * Copies `.ttf`, `.otf`, and `.ttc` anime/subtitle font files from a connected SMB folder
      * into app-private `filesDir/mpv_fonts` (bounded to 25 MB per font, filename sanitized).
      */

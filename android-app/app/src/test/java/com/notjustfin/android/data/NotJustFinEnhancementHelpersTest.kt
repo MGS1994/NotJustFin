@@ -386,6 +386,45 @@ class NotJustFinEnhancementHelpersTest {
     }
 
     @Test
+    fun smbBackupMergePlannerRemapsSharePrefixedFolderIds() {
+        val existing = listOf(
+            SmbShareConfig(
+                id = "local-nas-uuid",
+                displayName = "NAS",
+                host = "192.168.1.50",
+                shareName = "Media"
+            )
+        )
+        val incomingShares = listOf(
+            SmbShareConfig(
+                id = "old-nas-uuid",
+                displayName = "NAS Backup",
+                host = "192.168.1.50",
+                shareName = "Media"
+            )
+        )
+        val incomingFolders = listOf(
+            IndexedSmbFolder(id = "smb:old-nas-uuid:Movies", shareId = "old-nas-uuid", folderPath = "Movies", mediaKind = "MOVIE"),
+            IndexedSmbFolder(id = "old-nas-uuid:Anime", shareId = "old-nas-uuid", folderPath = "Anime", mediaKind = "TV"),
+            IndexedSmbFolder(id = "plain-uuid-folder", shareId = "old-nas-uuid", folderPath = "Shows", mediaKind = "TV")
+        )
+
+        val merged = SmbBackupMergePlanner.merge(
+            existingShares = existing,
+            incomingShares = incomingShares,
+            incomingFolders = incomingFolders,
+            incomingRecords = emptyList()
+        )
+
+        assertEquals("smb:local-nas-uuid:Movies", merged.remappedFolders[0].id)
+        assertEquals("local-nas-uuid", merged.remappedFolders[0].shareId)
+        assertEquals("local-nas-uuid:Anime", merged.remappedFolders[1].id)
+        assertEquals("local-nas-uuid", merged.remappedFolders[1].shareId)
+        assertEquals("plain-uuid-folder", merged.remappedFolders[2].id)
+        assertEquals("local-nas-uuid", merged.remappedFolders[2].shareId)
+    }
+
+    @Test
     fun backupCodecRoundTripsJellyfinServersAndRedactsAccessTokensWhenExcluded() {
         val jfServers = listOf(
             BackupJellyfinServer(
