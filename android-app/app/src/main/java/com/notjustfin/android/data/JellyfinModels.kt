@@ -333,23 +333,20 @@ data class ServerSession(
     val username: String,
     val accessToken: String,
     val deviceId: String,
-    val primaryServerUrl: String = "",
-    val lanServerUrl: String = "",
-    val tailscaleServerUrl: String = ""
+    val primaryServerUrl: String? = null,
+    val lanServerUrl: String? = null,
+    val tailscaleServerUrl: String? = null
 ) {
-    @Suppress("USELESS_ELVIS")
     val safePrimaryServerUrl: String
-        get() = (primaryServerUrl as String?).orEmpty().ifBlank { serverUrl }
+        get() = primaryServerUrl.orEmpty().ifBlank { serverUrl }
 
-    @Suppress("USELESS_ELVIS")
     val safeLanServerUrl: String
-        get() = (lanServerUrl as String?).orEmpty().ifBlank {
+        get() = lanServerUrl.orEmpty().ifBlank {
             if (!TailscaleConnectionHelper.isTailscaleUrl(safePrimaryServerUrl)) safePrimaryServerUrl else ""
         }
 
-    @Suppress("USELESS_ELVIS")
     val safeTailscaleServerUrl: String
-        get() = (tailscaleServerUrl as String?).orEmpty().ifBlank {
+        get() = tailscaleServerUrl.orEmpty().ifBlank {
             if (TailscaleConnectionHelper.isTailscaleUrl(safePrimaryServerUrl)) safePrimaryServerUrl else ""
         }
 

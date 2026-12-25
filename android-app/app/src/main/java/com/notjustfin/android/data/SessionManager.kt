@@ -128,7 +128,13 @@ class SessionManager(context: Context) {
         val parsed = if (!raw.isNullOrBlank()) {
             runCatching {
                 val type = object : TypeToken<List<ServerSession>>() {}.type
-                gson.fromJson<List<ServerSession>>(raw, type) ?: emptyList()
+                (gson.fromJson<List<ServerSession>>(raw, type) ?: emptyList()).map { s ->
+                    s.copy(
+                        primaryServerUrl = s.primaryServerUrl.orEmpty(),
+                        lanServerUrl = s.lanServerUrl.orEmpty(),
+                        tailscaleServerUrl = s.tailscaleServerUrl.orEmpty()
+                    )
+                }
             }.getOrDefault(emptyList())
         } else {
             emptyList()
