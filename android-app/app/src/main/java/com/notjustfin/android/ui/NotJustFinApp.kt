@@ -47,9 +47,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.notjustfin.android.cast.CastConnectionState
 import com.notjustfin.android.cast.NotJustFinCastManager
 import com.notjustfin.android.data.AppSourceMode
@@ -801,6 +810,41 @@ fun NotJustFinApp(
                 } else {
                     mainContent(Modifier)
                 }
+                if (activeSession?.isConnectedViaTailscale == true) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Surface(
+                            color = Color(0xFF0E3B43).copy(alpha = 0.88f),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .padding(top = 8.dp)
+                                .bouncyClickable(focusShape = RoundedCornerShape(999.dp)) {
+                                    showSettingsDialog = true
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .background(Color(0xFF38BDF8), RoundedCornerShape(999.dp))
+                                )
+                                Text(
+                                    text = "Connected over Tailscale",
+                                    color = Color(0xFFE0F2FE),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -831,6 +875,7 @@ fun NotJustFinApp(
                 showSettingsDialog = false
             },
             onRemoveProfile = vm::removeProfile,
+            onSaveTailscaleFailoverUrl = vm::updateProfileTailscaleUrl,
             onOpenPreferences = {
                 showSettingsDialog = false
                 showPreferencesDialog = true

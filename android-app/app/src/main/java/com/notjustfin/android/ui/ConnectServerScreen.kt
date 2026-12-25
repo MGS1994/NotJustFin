@@ -61,6 +61,7 @@ import com.notjustfin.android.data.JellyfinClient
 import com.notjustfin.android.data.QuickConnectAuthRequest
 import com.notjustfin.android.data.ServerSession
 import com.notjustfin.android.data.SessionManager
+import com.notjustfin.android.data.TailscaleConnectionHelper
 import com.notjustfin.android.tv.LocalIsTv
 import com.notjustfin.android.ui.theme.CarbonElevated
 import com.notjustfin.android.ui.theme.CarbonSurface
@@ -91,6 +92,7 @@ internal fun ConnectServerScreen(
     val deviceId = remember { sessionManager.getOrCreateDeviceId() }
     var useQuickConnect by remember(isTv) { mutableStateOf(isTv) }
     var serverUrl by remember { mutableStateOf(sessionManager.getLastServerUrl()) }
+    var tailscaleUrl by remember { mutableStateOf("") }
     var username by remember { mutableStateOf(sessionManager.getLastUsername()) }
     var password by remember { mutableStateOf("") }
     var quickConnectCode by remember { mutableStateOf<String?>(null) }
@@ -130,10 +132,34 @@ internal fun ConnectServerScreen(
         }
     }
 
+    fun buildSession(
+        normalizedPrimary: String,
+        normalizedTailscale: String,
+        serverName: String,
+        userId: String,
+        userDisplayName: String,
+        accessToken: String
+    ): ServerSession {
+        val isPrimaryTailscale = TailscaleConnectionHelper.isTailscaleUrl(normalizedPrimary)
+        val lan = if (isPrimaryTailscale) "" else normalizedPrimary
+        val ts = normalizedTailscale.ifBlank { if (isPrimaryTailscale) normalizedPrimary else "" }
+        return ServerSession(
+            serverUrl = normalizedPrimary,
+            serverName = serverName,
+            userId = userId,
+            username = userDisplayName,
+            accessToken = accessToken,
+            deviceId = deviceId,
+            primaryServerUrl = normalizedPrimary,
+            lanServerUrl = lan,
+            tailscaleServerUrl = ts
+        )
+    }
+
     fun submitForm() {
         if (busy) return
         if (serverUrl.isBlank()) {
-            errorMessage = "Enter your Jellyfin server address (e.g. http://192.168.1.7:8096)."
+            errorMessage = "Enter your Jellyfin server address (e.g. http://192.168.1.7:8096 or 100.x.y.z:8096)."
             runCatching { urlFocus.requestFocus() }
             return
         }
@@ -148,31 +174,44 @@ internal fun ConnectServerScreen(
             errorMessage = null
             if (!useQuickConnect) {
                 runCatching {
-                    val normalized = JellyfinClient.normalizeUrl(serverUrl)
+                    val normalized = TailscaleConnectionHelper.normalizeServerUrlWithDefaultPort(serverUrl)
+                    val normalizedTs = if (tailscaleUrl.isNotBlank()) {
+                        TailscaleConnectionHelper.normalizeServerUrlWithDefaultPort(tailscaleUrl)
+                    } else {
+                        ""
+                    }
                     val service = JellyfinClient.createService(normalized)
                     val auth = JellyfinClient.authHeader(deviceId)
                     val info = service.getPublicInfo(auth)
                     val res = service.authenticateByName(auth, AuthRequest(username.trim(), password))
-                    ServerSession(
-                        serverUrl = normalized,
+                    buildSession(
+                        normalizedPrimary = normalized,
+                        normalizedTailscale = normalizedTs,
                         serverName = info.serverName,
                         userId = res.user.id,
-                        username = res.user.name,
-                        accessToken = res.accessToken,
-                        deviceId = deviceId
+                        userDisplayName = res.user.name,
+                        accessToken = res.accessToken
                     )
                 }.onSuccess { onConnected(it) }
-                    .onFailure { errorMessage = it.message ?: "Failed to sign in." }
+                    .onFailure {
+                        errorMessage = TailscaleConnectionHelper.tailscaleErrorHint(
+                            serverUrl,
+                            it.message ?: "Failed to sign in."
+                        )
+                    }
             } else {
                 runCatching {
-                    val normalized = JellyfinClient.normalizeUrl(serverUrl)
+                    val normalized = TailscaleConnectionHelper.normalizeServerUrlWithDefaultPort(serverUrl)
                     val service = JellyfinClient.createService(normalized)
                     service.initiateQuickConnect(JellyfinClient.authHeader(deviceId))
                 }.onSuccess {
                     quickConnectCode = it.code
                     quickConnectSecret = it.secret
                 }.onFailure {
-                    errorMessage = it.message ?: "Quick Connect unavailable on this server."
+                    errorMessage = TailscaleConnectionHelper.tailscaleErrorHint(
+                        serverUrl,
+                        it.message ?: "Quick Connect unavailable on this server."
+                    )
                 }
             }
             busy = false
@@ -181,7 +220,16 @@ internal fun ConnectServerScreen(
 
     LaunchedEffect(quickConnectSecret) {
         val secret = quickConnectSecret ?: return@LaunchedEffect
-        val normalized = runCatching { JellyfinClient.normalizeUrl(serverUrl) }.getOrNull() ?: return@LaunchedEffect
+        val normalized = runCatching {
+            TailscaleConnectionHelper.normalizeServerUrlWithDefaultPort(serverUrl)
+        }.getOrNull() ?: return@LaunchedEffect
+        val normalizedTs = if (tailscaleUrl.isNotBlank()) {
+            runCatching {
+                TailscaleConnectionHelper.normalizeServerUrlWithDefaultPort(tailscaleUrl)
+            }.getOrDefault("")
+        } else {
+            ""
+        }
         val service = JellyfinClient.createService(normalized)
         val auth = JellyfinClient.authHeader(deviceId)
         val info = runCatching { service.getPublicInfo(auth) }.getOrNull()
@@ -194,13 +242,13 @@ internal fun ConnectServerScreen(
                 }.getOrNull()
                 if (res != null) {
                     onConnected(
-                        ServerSession(
-                            serverUrl = normalized,
+                        buildSession(
+                            normalizedPrimary = normalized,
+                            normalizedTailscale = normalizedTs,
                             serverName = info?.serverName ?: "Jellyfin",
                             userId = res.user.id,
-                            username = res.user.name,
-                            accessToken = res.accessToken,
-                            deviceId = deviceId
+                            userDisplayName = res.user.name,
+                            accessToken = res.accessToken
                         )
                     )
                     return@LaunchedEffect
@@ -334,7 +382,7 @@ internal fun ConnectServerScreen(
                 serverUrl = it
                 errorMessage = null
             },
-            placeholder = "http://192.168.1.7:8096",
+            placeholder = "http://192.168.1.7:8096 or 100.x.y.z:8096",
             keyboardType = KeyboardType.Uri,
             imeAction = if (useQuickConnect) ImeAction.Done else ImeAction.Next,
             focusRequester = urlFocus,
@@ -343,7 +391,7 @@ internal fun ConnectServerScreen(
             hideKeyboardOnAdvance = useQuickConnect,
             onFocused = {
                 tipTitle = "JELLYFIN SERVER URL"
-                tipBody = "Press OK to enter your server IP and port (default 8096). Press Down anytime to move to the next field."
+                tipBody = "Enter your LAN IP (e.g. 192.168.1.7:8096) or Tailscale IP/MagicDNS (e.g. 100.x.y.z:8096)."
             },
             onImeAction = if (useQuickConnect) {
                 {
@@ -351,6 +399,30 @@ internal fun ConnectServerScreen(
                     if (serverUrl.isNotBlank()) submitForm() else runCatching { submitFocus.requestFocus() }
                 }
             } else null
+        )
+
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "TAILSCALE FAILOVER URL (OPTIONAL)",
+            color = TextMuted,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp,
+            modifier = Modifier.padding(bottom = 6.dp)
+        )
+        ModernTextField(
+            value = tailscaleUrl,
+            onValueChange = {
+                tailscaleUrl = it
+                errorMessage = null
+            },
+            placeholder = "http://100.x.y.z:8096 (auto-switch off LAN)",
+            keyboardType = KeyboardType.Uri,
+            imeAction = if (useQuickConnect) ImeAction.Done else ImeAction.Next,
+            onFocused = {
+                tipTitle = "AUTOMATIC LAN ↔ TAILSCALE FAILOVER"
+                tipBody = "Optional backup Tailscale IP or MagicDNS URL. At home NotJustFin uses LAN; away it switches to Tailscale automatically."
+            }
         )
 
         if (!useQuickConnect) {

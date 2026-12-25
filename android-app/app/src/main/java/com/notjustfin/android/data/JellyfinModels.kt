@@ -332,10 +332,38 @@ data class ServerSession(
     val userId: String,
     val username: String,
     val accessToken: String,
-    val deviceId: String
+    val deviceId: String,
+    val primaryServerUrl: String = "",
+    val lanServerUrl: String = "",
+    val tailscaleServerUrl: String = ""
 ) {
+    @Suppress("USELESS_ELVIS")
+    val safePrimaryServerUrl: String
+        get() = (primaryServerUrl as String?).orEmpty().ifBlank { serverUrl }
+
+    @Suppress("USELESS_ELVIS")
+    val safeLanServerUrl: String
+        get() = (lanServerUrl as String?).orEmpty().ifBlank {
+            if (!TailscaleConnectionHelper.isTailscaleUrl(safePrimaryServerUrl)) safePrimaryServerUrl else ""
+        }
+
+    @Suppress("USELESS_ELVIS")
+    val safeTailscaleServerUrl: String
+        get() = (tailscaleServerUrl as String?).orEmpty().ifBlank {
+            if (TailscaleConnectionHelper.isTailscaleUrl(safePrimaryServerUrl)) safePrimaryServerUrl else ""
+        }
+
+    val hasFailover: Boolean
+        get() = TailscaleConnectionHelper.candidateUrlsFor(this).size > 1
+
+    val connectionRoute: JellyfinConnectionRoute
+        get() = TailscaleConnectionHelper.routeForUrl(serverUrl)
+
+    val isConnectedViaTailscale: Boolean
+        get() = connectionRoute == JellyfinConnectionRoute.TAILSCALE
+
     val profileKey: String
-        get() = "${serverUrl.trimEnd('/').lowercase()}|$userId"
+        get() = "${safePrimaryServerUrl.trimEnd('/').lowercase()}|$userId"
 }
 
 // --- Jellyfin 10.9+ SyncPlay Watch Together Models ---
