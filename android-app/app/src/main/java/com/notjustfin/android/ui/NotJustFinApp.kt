@@ -741,6 +741,8 @@ fun NotJustFinApp(
                                         onRefresh = vm::refreshLibrary,
                                         onSearchQueryChange = vm::setSearchQuery,
                                         onSelect = vm::selectItem,
+                                        onQuickPlay = { item -> vm.startPlayback(item) },
+                                        onQuickToggleWatched = { item -> vm.markContinueWatchingPlayed(item) },
                                         onOpenDownloads = { vm.setShowDownloads(true) },
                                         onOpenAccount = { showSettingsDialog = true },
                                         castState = castState,
