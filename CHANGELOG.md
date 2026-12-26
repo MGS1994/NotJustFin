@@ -2,6 +2,10 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.43.0 (2026-12-26)
+
+- feat(ui,diagnostics): redesign mobile detail page, add crash log export, and clean up warnings (`c5eb596`)
+
 ## v0.42.0 (2026-12-25)
 
 - fix(session): prevent Gson null NPE in ServerSession.hashCode on upgrade from v0.40.0 (`3f61e49`)
