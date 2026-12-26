@@ -2,6 +2,10 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.44.0 (2026-12-26)
+
+- feat(browse,refactor): refine Movies/Series browse grid and split large UI files (`b5abe13`)
+
 ## v0.43.0 (2026-12-26)
 
 - feat(ui,diagnostics): redesign mobile detail page, add crash log export, and clean up warnings (`c5eb596`)
