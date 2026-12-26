@@ -19,13 +19,13 @@ Planned improvements and upcoming releases for **NotJustFin** (Android, Android 
   - **Live filtered count**: Show e.g. `2 / 6` next to `Movies` / `Series` when a filter is active.
   - **View density toggle**: Allow switching between **2-column** (larger artwork) and **3-column** (compact) grids on phones/tablets.
   - **Long-press quick menu on poster cards**: `Play`, `Mark Watched`, `Add to My List`, `Fix Match` (SMB).
+- [ ] **Further Modularization**: Split `PlayerOverlays.kt`, `PlayerDrawer.kt`, `DetailScreen.kt`, and extract `SyncPlay` / `Scrobble` / `AppUpdater` from `NotJustFinViewModel.kt`.
 
-## v0.45.0 — Player Enhancements & Further Modularization
+## v0.45.0 — Player Enhancements
 
 - [ ] **Long-Press `2x` Speed Boost**: Hold anywhere on the player surface to temporarily play at `2x` speed (snaps back on release).
 - [ ] **Stats for Nerds Overlay**: Live dropped frames, decode mode (`HW` / `FFmpeg` / `MPV libplacebo`), buffer health, and bitrate.
 - [ ] **Tailscale Stream Notice**: Subtle indicator in the player HUD when streaming over Tailscale.
-- [ ] **Further Modularization**: Split `PlayerOverlays.kt`, `PlayerDrawer.kt`, `DetailScreen.kt`, and extract `SyncPlay` / `Scrobble` / `AppUpdater` from `NotJustFinViewModel.kt`.
 
 ## Completed — v0.43.0 (Detail Page Redesign, Crash Log Export & Polish)
 
