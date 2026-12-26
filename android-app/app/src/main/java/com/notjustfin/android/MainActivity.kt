@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.notjustfin.android.data.CrashLogStore.install(applicationContext)
         isTvDevice = isAndroidTvDevice(applicationContext)
         NotJustFinNotificationHelper.ensureChannels(applicationContext)
         extractIncomingIntentExtras(intent)

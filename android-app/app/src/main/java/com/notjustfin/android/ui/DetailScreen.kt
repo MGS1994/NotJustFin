@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
@@ -50,11 +51,15 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -470,7 +475,7 @@ internal fun DetailScreen(
         item.productionYear?.toString(),
         item.officialRating,
         if (item.runtimeSeconds > 0 && item.type != "Series") "${item.runtimeSeconds / 60}m" else null,
-        item.communityRating?.let { "${String.format("%.1f", it)} / 10" },
+        item.communityRating?.let { "★ ${String.format("%.1f", it)}" },
         item.genres.take(3).joinToString(", ").ifBlank { null }
     ).joinToString(" · ")
 
@@ -1346,6 +1351,8 @@ private fun DetailMobileLayout(
     onSelectItem: (UnifiedMediaItem) -> Unit
 ) {
     val horizontalPad = 20.dp
+    var synopsisExpanded by remember(item.id) { mutableStateOf(false) }
+    var showMoreMenu by remember(item.id) { mutableStateOf(false) }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1359,7 +1366,7 @@ private fun DetailMobileLayout(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(340.dp)
+                        .height(310.dp)
                 ) {
                     CinemaArtwork(
                         url = item.backdropUrl.ifBlank { item.posterUrl },
@@ -1372,8 +1379,9 @@ private fun DetailMobileLayout(
                             .background(
                                 Brush.verticalGradient(
                                     colorStops = arrayOf(
-                                        0.0f to ObsidianBg.copy(alpha = 0.55f),
-                                        0.35f to Color.Transparent,
+                                        0.0f to ObsidianBg.copy(alpha = 0.72f),
+                                        0.28f to Color.Transparent,
+                                        0.62f to ObsidianBg.copy(alpha = 0.35f),
                                         1.0f to ObsidianBg
                                     )
                                 )
@@ -1386,11 +1394,36 @@ private fun DetailMobileLayout(
                         .padding(horizontal = horizontalPad)
                         .navigationBarsPadding()
                 ) {
-                    Text(
-                        text = item.name,
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = TextPrimary
-                    )
+                    val hasClearLogo = item.logoUrl.isNotBlank()
+                    if (hasClearLogo) {
+                        var logoFailed by remember(item.logoUrl) { mutableStateOf(false) }
+                        if (!logoFailed) {
+                            AsyncImage(
+                                model = item.logoUrl,
+                                contentDescription = item.name,
+                                contentScale = ContentScale.Fit,
+                                alignment = Alignment.CenterStart,
+                                onError = { logoFailed = true },
+                                modifier = Modifier
+                                    .fillMaxWidth(0.76f)
+                                    .heightIn(min = 38.dp, max = 78.dp)
+                                    .padding(bottom = 4.dp)
+                            )
+                        } else {
+                            Text(
+                                text = item.name,
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = TextPrimary
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = item.name,
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = TextPrimary
+                        )
+                    }
+
                     if (meta.isNotBlank()) {
                         Text(
                             text = meta,
@@ -1406,26 +1439,26 @@ private fun DetailMobileLayout(
                                 .fillMaxWidth()
                                 .padding(top = 10.dp)
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             techBadges.forEach { (label, highlighted) ->
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(if (highlighted) ExpressiveIndigoContainer else CarbonSurface)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (highlighted) ExpressiveIndigoContainer.copy(alpha = 0.8f) else CarbonSurface.copy(alpha = 0.72f))
                                         .border(
                                             1.dp,
-                                            if (highlighted) ElectricCyan.copy(alpha = 0.55f) else HairlineBorder,
-                                            RoundedCornerShape(7.dp)
+                                            if (highlighted) ElectricCyan.copy(alpha = 0.48f) else HairlineBorder.copy(alpha = 0.6f),
+                                            RoundedCornerShape(6.dp)
                                         )
-                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                        .padding(horizontal = 8.dp, vertical = 3.5.dp)
                                 ) {
                                     Text(
                                         text = label,
-                                        color = if (highlighted) ElectricCyan else TextPrimary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        color = if (highlighted) ElectricCyan else TextSecondary,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                         letterSpacing = 0.3.sp
                                     )
                                 }
@@ -1433,138 +1466,179 @@ private fun DetailMobileLayout(
                         }
                     }
 
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(16.dp))
 
-                    if (canStartOver) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            ExpressiveFocusButton(
-                                text = playButtonLabel,
-                                icon = Icons.Default.PlayArrow,
-                                primary = true,
-                                onClick = onTriggerPrimaryPlay,
-                                modifier = Modifier.weight(1.25f)
-                            )
-                            ExpressiveFocusButton(
-                                text = "Start Over",
-                                icon = Icons.Default.Replay,
-                                primary = false,
-                                onClick = onTriggerStartOver,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    } else {
-                        ExpressiveFocusButton(
-                            text = playButtonLabel,
-                            icon = if (item.type == "Series" && isLoadingEpisodes && episodes.isEmpty()) null else Icons.Default.PlayArrow,
-                            enabled = !(item.type == "Series" && isLoadingEpisodes && episodes.isEmpty()),
-                            primary = true,
-                            onClick = onTriggerPrimaryPlay,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ExpressiveFocusButton(
-                            text = if (isFavorite) "In My List" else "My List",
-                            icon = if (isFavorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                            primary = false,
-                            onClick = onToggleFavorite,
-                            modifier = Modifier.weight(1f)
-                        )
-                        ExpressiveFocusButton(
-                            text = if (isPlayed) "Unwatched" else "Watched",
-                            icon = if (isPlayed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            primary = false,
-                            onClick = onToggleWatched,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    if (castState.isCastAvailable) {
-                        Spacer(Modifier.height(10.dp))
-                        val isConnected = castState.connectionState == CastConnectionState.CONNECTED
-                        val castTarget = if (item.type == "Series") {
-                            episodes.firstOrNull { !it.isPlayed } ?: episodes.firstOrNull()
-                        } else {
-                            item
-                        }
-                        ExpressiveFocusButton(
-                            text = if (isConnected) {
-                                "Cast to ${castState.connectedDeviceName ?: "TV"}"
-                            } else {
-                                "Cast to Chromecast"
-                            },
-                            icon = if (isConnected) Icons.Default.CastConnected else Icons.Default.Cast,
-                            enabled = castTarget != null,
-                            primary = false,
-                            onClick = { castTarget?.let(onCastItem) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    if (canUseSyncPlay && item.origin == MediaOrigin.JELLYFIN && onWatchTogether != null) {
-                        val syncTarget = if (item.type == "Series") {
-                            episodes.firstOrNull { !it.isPlayed } ?: episodes.firstOrNull()
-                        } else {
-                            item
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        ExpressiveFocusButton(
-                            text = if (!syncPlayGroupName.isNullOrBlank()) {
-                                "Watch Together · $syncPlayGroupName"
-                            } else {
-                                "Watch Together (SyncPlay)"
-                            },
-                            icon = Icons.Default.Groups,
-                            enabled = syncTarget != null,
-                            primary = false,
-                            onClick = { syncTarget?.let { onWatchTogether.invoke(it) } },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    Spacer(Modifier.height(10.dp))
+                    val playEnabled = !(item.type == "Series" && isLoadingEpisodes && episodes.isEmpty())
                     ExpressiveFocusButton(
-                        text = "Open in External Player",
-                        icon = Icons.AutoMirrored.Filled.OpenInNew,
-                        enabled = canOpenExternal,
-                        primary = false,
-                        onClick = onTriggerExternalPlayer,
+                        text = playButtonLabel,
+                        icon = if (!playEnabled) null else Icons.Default.PlayArrow,
+                        enabled = playEnabled,
+                        primary = true,
+                        onClick = onTriggerPrimaryPlay,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    if (item.type != "Series") {
-                        Spacer(Modifier.height(10.dp))
-                        DownloadActionButton(
-                            record = offlineDownloads[item.id],
-                            onStartDownload = { onStartDownload(item) },
-                            onCancelOrDelete = { onCancelOrDeleteDownload(item.id) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                    if (canStartOver && item.playedPercentage > 0.0) {
+                        val resumeFrac = (item.playedPercentage / 100.0).toFloat().coerceIn(0.03f, 1f)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(CarbonElevated)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(resumeFrac)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(ElectricCyan)
+                            )
+                        }
                     }
 
-                    if (isSmb) {
-                        Spacer(Modifier.height(10.dp))
-                        ExpressiveFocusButton(
-                            text = "Fix Match",
-                            icon = Icons.Default.AutoFixHigh,
-                            primary = false,
-                            onClick = onShowFixMatch,
-                            modifier = Modifier.fillMaxWidth()
+                    Spacer(Modifier.height(12.dp))
+
+                    // Compact icon-action bar (replaces stacked button wall; Cast stays in top-right header)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        DetailCompactActionItem(
+                            icon = if (isFavorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            label = if (isFavorite) "Saved" else "My List",
+                            active = isFavorite,
+                            onClick = onToggleFavorite,
+                            modifier = Modifier.weight(1f)
                         )
+                        DetailCompactActionItem(
+                            icon = if (isPlayed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            label = if (isPlayed) "Unwatch" else "Watched",
+                            active = isPlayed,
+                            onClick = onToggleWatched,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (item.type != "Series") {
+                            val dlRecord = offlineDownloads[item.id]
+                            val dlDone = dlRecord?.status == OfflineDownloadRecord.STATUS_COMPLETED
+                            val dlActive = dlRecord?.status == OfflineDownloadRecord.STATUS_DOWNLOADING ||
+                                dlRecord?.status == OfflineDownloadRecord.STATUS_QUEUED
+                            DetailCompactActionItem(
+                                icon = if (dlDone) Icons.Default.Check else Icons.Default.Download,
+                                label = when {
+                                    dlDone -> "Offline"
+                                    dlActive -> "${((dlRecord?.progressFraction ?: 0f) * 100f).toInt()}%"
+                                    else -> "Download"
+                                },
+                                active = dlDone || dlActive,
+                                onClick = {
+                                    if (dlDone || dlActive) onCancelOrDeleteDownload(item.id) else onStartDownload(item)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (canUseSyncPlay && item.origin == MediaOrigin.JELLYFIN && onWatchTogether != null) {
+                            val syncTarget = if (item.type == "Series") {
+                                episodes.firstOrNull { !it.isPlayed } ?: episodes.firstOrNull()
+                            } else {
+                                item
+                            }
+                            DetailCompactActionItem(
+                                icon = Icons.Default.Groups,
+                                label = "SyncPlay",
+                                active = !syncPlayGroupName.isNullOrBlank(),
+                                enabled = syncTarget != null,
+                                onClick = { syncTarget?.let { onWatchTogether.invoke(it) } },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        val hasMoreActions = canStartOver || canOpenExternal || isSmb
+                        if (hasMoreActions) {
+                            Box(
+                                contentAlignment = Alignment.TopCenter,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                DetailCompactActionItem(
+                                    icon = Icons.Default.MoreVert,
+                                    label = "More",
+                                    active = false,
+                                    onClick = { showMoreMenu = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                DropdownMenu(
+                                    expanded = showMoreMenu,
+                                    onDismissRequest = { showMoreMenu = false },
+                                    modifier = Modifier.background(CarbonElevated)
+                                ) {
+                                    if (canStartOver) {
+                                        DropdownMenuItem(
+                                            text = { Text("Start Over", color = TextPrimary) },
+                                            leadingIcon = {
+                                                Icon(Icons.Default.Replay, contentDescription = null, tint = TextSecondary)
+                                            },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                onTriggerStartOver()
+                                            }
+                                        )
+                                    }
+                                    if (canOpenExternal) {
+                                        DropdownMenuItem(
+                                            text = { Text("Open in External Player", color = TextPrimary) },
+                                            leadingIcon = {
+                                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = TextSecondary)
+                                            },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                onTriggerExternalPlayer()
+                                            }
+                                        )
+                                    }
+                                    if (isSmb) {
+                                        DropdownMenuItem(
+                                            text = { Text("Fix Match", color = TextPrimary) },
+                                            leadingIcon = {
+                                                Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = TextSecondary)
+                                            },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                onShowFixMatch()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if (!item.overview.isNullOrBlank()) {
-                        Text(
-                            text = item.overview!!,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextPrimary.copy(alpha = 0.86f),
-                            modifier = Modifier.padding(top = 20.dp)
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 14.dp)
+                                .bouncyClickable(focusShape = RoundedCornerShape(8.dp)) {
+                                    synopsisExpanded = !synopsisExpanded
+                                }
+                        ) {
+                            Text(
+                                text = item.overview!!,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextPrimary.copy(alpha = 0.86f),
+                                maxLines = if (synopsisExpanded) Int.MAX_VALUE else 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (item.overview!!.length > 130) {
+                                Text(
+                                    text = if (synopsisExpanded) "Show less" else "More",
+                                    color = ElectricCyan,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 3.dp)
+                                )
+                            }
+                        }
                     }
 
                     if (cast.isNotEmpty()) {
@@ -2080,4 +2154,49 @@ private fun DetailCastFilmographyDialog(
             }
         }
     )
+}
+
+@Composable
+private fun DetailCompactActionItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val contentColor = when {
+        !enabled -> TextSecondary.copy(alpha = 0.45f)
+        active -> ElectricCyan
+        else -> TextPrimary.copy(alpha = 0.9f)
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .then(
+                if (enabled) {
+                    Modifier.bouncyClickable(focusShape = RoundedCornerShape(10.dp), onClick = onClick)
+                } else {
+                    Modifier
+                }
+            )
+            .padding(vertical = 8.dp, horizontal = 4.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = contentColor,
+            modifier = Modifier.size(21.dp)
+        )
+        Text(
+            text = label,
+            color = if (active) ElectricCyan else if (enabled) TextSecondary else TextSecondary.copy(alpha = 0.45f),
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }
