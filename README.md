@@ -35,6 +35,19 @@ _Latest update: fix(session): prevent Gson null NPE in ServerSession.hashCode on
 
 ---
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/search.jpg" width="210" alt="Search and Genre Filtering" /><br /><sub><b>Search &amp; Genre Filters</b></sub></td>
+    <td align="center"><img src="docs/screenshots/series.jpg" width="210" alt="Series Library" /><br /><sub><b>Series Library</b></sub></td>
+    <td align="center"><img src="docs/screenshots/sources-and-tailscale.jpg" width="210" alt="Sources and Tailscale Failover" /><br /><sub><b>Sources &amp; Tailscale Failover</b></sub></td>
+    <td align="center"><img src="docs/screenshots/sync-and-backup.jpg" width="210" alt="SMB Watch Sync and Encrypted Backup" /><br /><sub><b>Watch Sync &amp; Backups</b></sub></td>
+  </tr>
+</table>
+
+---
+
 ## Privacy & Security
 
 - **Zero Telemetry or Tracking**: NotJustFin includes no analytics SDKs, crash-reporting beacons, ads, or third-party tracking servers.
