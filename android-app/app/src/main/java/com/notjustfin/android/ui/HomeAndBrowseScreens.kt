@@ -38,17 +38,21 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -1360,6 +1364,8 @@ internal fun BrowseScreen(
     onRefresh: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onSelect: (UnifiedMediaItem) -> Unit,
+    onQuickPlay: ((UnifiedMediaItem) -> Unit)? = null,
+    onQuickToggleWatched: ((UnifiedMediaItem) -> Unit)? = null,
     onOpenDownloads: () -> Unit,
     onOpenAccount: () -> Unit,
     castState: CastUiState = CastUiState(),
@@ -1372,7 +1378,10 @@ internal fun BrowseScreen(
     var selectedGenre by remember(tab) { mutableStateOf("All") }
     var sortOption by remember(tab) { mutableStateOf(LibrarySortOption.NEWEST) }
     var sortMenuExpanded by remember(tab) { mutableStateOf(false) }
+    var genreMenuExpanded by remember(tab) { mutableStateOf(false) }
     var quickFilter by remember(tab) { mutableStateOf(LibraryQuickFilter.ALL) }
+    var useTwoColumnGrid by remember(tab) { mutableStateOf(false) }
+    var quickMenuItem by remember(tab) { mutableStateOf<UnifiedMediaItem?>(null) }
 
     val baseItems = remember(tab, libraryItems) {
         when (tab) {
@@ -1384,7 +1393,7 @@ internal fun BrowseScreen(
     }
 
     val genres = remember(baseItems) {
-        listOf("All") + baseItems.flatMap { it.genres }.distinct().sorted().take(12)
+        listOf("All") + baseItems.flatMap { it.genres }.distinct().sorted().take(18)
     }
 
     val filtered = remember(baseItems, selectedGenre, searchQuery, sortOption, quickFilter, downloadedIds, tab) {
@@ -1408,8 +1417,10 @@ internal fun BrowseScreen(
         }
     }
 
+    val hasActiveFilter = selectedGenre != "All" || quickFilter != LibraryQuickFilter.ALL || searchQuery.isNotBlank()
     val hasSortRow = tab == NavTab.Movies || tab == NavTab.Series
-    val hasGenreRow = genres.size > 2
+    val hasGenreFilter = genres.size > 2
+    val hasGenreRow = !hasSortRow && hasGenreFilter
     val hasSearchField = tab == NavTab.Search
 
     val entryFocus = contentFocusRequester ?: remember { FocusRequester() }
@@ -1446,30 +1457,43 @@ internal fun BrowseScreen(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = tab.label,
                     style = MaterialTheme.typography.headlineMedium,
                     color = TextPrimary
                 )
-                if (filtered.isNotEmpty()) {
+                if (baseItems.isNotEmpty()) {
+                    val countText = if (hasActiveFilter) "${filtered.size} / ${baseItems.size}" else "${filtered.size}"
                     Surface(
-                        color = ExpressiveIndigoContainer,
-                        shape = RoundedCornerShape(10.dp)
+                        color = if (hasActiveFilter) ExpressiveIndigoContainer else CarbonSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasActiveFilter) ElectricCyan.copy(alpha = 0.45f) else HairlineBorder.copy(alpha = 0.6f)
+                        )
                     ) {
                         Text(
-                            text = "${filtered.size}",
-                            color = ElectricCyan,
-                            fontSize = 12.sp,
+                            text = countText,
+                            color = if (hasActiveFilter) ElectricCyan else TextSecondary,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                 }
             }
             if (!isTv) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (hasSortRow) {
+                        GlassIconButton(
+                            icon = Icons.Default.GridView,
+                            contentDescription = if (useTwoColumnGrid) "Switch to 3 columns" else "Switch to 2 columns",
+                            tint = if (useTwoColumnGrid) ElectricCyan else TextPrimary,
+                            onClick = { useTwoColumnGrid = !useTwoColumnGrid }
+                        )
+                    }
                     CastHeaderIconButton(
                         castState = castState,
                         onClick = onOpenCastPicker
@@ -1575,10 +1599,11 @@ internal fun BrowseScreen(
         }
 
         if (hasSortRow) {
+            val isDefaultSort = sortOption == LibrarySortOption.NEWEST
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = horizontalPad, end = horizontalPad, bottom = 5.dp),
+                    .padding(start = horizontalPad, end = horizontalPad, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1592,8 +1617,7 @@ internal fun BrowseScreen(
                             .focusProperties {
                                 if (railFocusRequester != null) left = railFocusRequester
                                 right = firstQuickFilterFocus
-                                if (hasGenreRow) down = firstGenreFocus
-                                else if (filtered.isNotEmpty()) down = firstGridFocus
+                                if (filtered.isNotEmpty()) down = firstGridFocus
                             }
                             .bouncyClickable(
                                 scaleDown = 0.95f,
@@ -1601,30 +1625,30 @@ internal fun BrowseScreen(
                                 focusScale = 1.04f
                             ) { sortMenuExpanded = true }
                             .clip(sortShape)
-                            .background(ExpressiveIndigoContainer)
+                            .background(if (!isDefaultSort) ExpressiveIndigoContainer else CarbonSurface)
                             .border(
-                                width = 1.5.dp,
-                                color = ElectricCyan.copy(alpha = 0.72f),
+                                width = if (!isDefaultSort) 1.5.dp else 1.dp,
+                                color = if (!isDefaultSort) ElectricCyan.copy(alpha = 0.72f) else HairlineBorder.copy(alpha = 0.65f),
                                 shape = sortShape
                             )
-                            .padding(horizontal = 11.dp, vertical = 7.dp)
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.SwapVert,
                             contentDescription = "Sort order",
-                            tint = ElectricCyan,
+                            tint = if (!isDefaultSort) ElectricCyan else TextSecondary,
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
                             text = sortOption.label,
-                            color = ElectricCyan,
+                            color = if (!isDefaultSort) ElectricCyan else TextPrimary,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = if (!isDefaultSort) FontWeight.Bold else FontWeight.Medium
                         )
                         Icon(
                             imageVector = Icons.Default.ArrowDropDown,
                             contentDescription = null,
-                            tint = ElectricCyan,
+                            tint = if (!isDefaultSort) ElectricCyan else TextSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -1666,52 +1690,144 @@ internal fun BrowseScreen(
                 Box(
                     modifier = Modifier
                         .width(1.dp)
-                        .height(20.dp)
-                        .background(HairlineBorder)
+                        .height(18.dp)
+                        .background(HairlineBorder.copy(alpha = 0.7f))
                 )
 
                 val quickOptions = if (isTv) {
-                    listOf(LibraryQuickFilter.ALL, LibraryQuickFilter.UHD_HDR, LibraryQuickFilter.UNWATCHED)
+                    listOf(LibraryQuickFilter.UHD_HDR, LibraryQuickFilter.UNWATCHED)
                 } else {
-                    LibraryQuickFilter.entries
+                    LibraryQuickFilter.entries.filter { it != LibraryQuickFilter.ALL }
                 }
-                LazyRow(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    itemsIndexed(quickOptions) { idx, qf ->
-                        val active = quickFilter == qf
-                        val chipShape = RoundedCornerShape(12.dp)
-                        Box(
-                            modifier = Modifier
-                                .then(if (idx == 0) Modifier.focusRequester(firstQuickFilterFocus) else Modifier)
-                                .focusProperties {
-                                    if (idx == 0) left = firstSortFocus
-                                    if (hasGenreRow) down = firstGenreFocus
-                                    else if (filtered.isNotEmpty()) down = firstGridFocus
-                                }
-                                .bouncyClickable(
-                                    scaleDown = 0.95f,
-                                    focusShape = chipShape,
-                                    focusScale = 1.04f
-                                ) { quickFilter = qf }
-                                .clip(chipShape)
-                                .background(if (active) CinemaAmber.copy(alpha = 0.2f) else CarbonSurface)
-                                .border(
-                                    width = if (active) 1.5.dp else 1.dp,
-                                    color = if (active) CinemaAmber.copy(alpha = 0.78f) else HairlineBorder,
-                                    shape = chipShape
+
+                Box(modifier = Modifier.weight(1f)) {
+                    LazyRow(
+                        contentPadding = PaddingValues(end = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        itemsIndexed(quickOptions) { idx, qf ->
+                            val active = quickFilter == qf
+                            val chipShape = RoundedCornerShape(12.dp)
+                            Box(
+                                modifier = Modifier
+                                    .then(if (idx == 0) Modifier.focusRequester(firstQuickFilterFocus) else Modifier)
+                                    .focusProperties {
+                                        if (idx == 0) left = firstSortFocus
+                                        if (filtered.isNotEmpty()) down = firstGridFocus
+                                    }
+                                    .bouncyClickable(
+                                        scaleDown = 0.95f,
+                                        focusShape = chipShape,
+                                        focusScale = 1.04f
+                                    ) {
+                                        // Tap active chip again to clear back to ALL
+                                        quickFilter = if (active) LibraryQuickFilter.ALL else qf
+                                    }
+                                    .clip(chipShape)
+                                    .background(if (active) ExpressiveIndigoContainer else CarbonSurface)
+                                    .border(
+                                        width = if (active) 1.5.dp else 1.dp,
+                                        color = if (active) ElectricCyan.copy(alpha = 0.75f) else HairlineBorder.copy(alpha = 0.65f),
+                                        shape = chipShape
+                                    )
+                                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = qf.label,
+                                    color = if (active) ElectricCyan else TextSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
                                 )
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = qf.label,
-                                color = if (active) CinemaAmber else TextSecondary,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold
-                            )
+                            }
+                        }
+
+                        if (hasGenreFilter) {
+                            item {
+                                val genreActive = selectedGenre != "All"
+                                val chipShape = RoundedCornerShape(12.dp)
+                                Box {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        modifier = Modifier
+                                            .bouncyClickable(
+                                                scaleDown = 0.95f,
+                                                focusShape = chipShape,
+                                                focusScale = 1.04f
+                                            ) { genreMenuExpanded = true }
+                                            .clip(chipShape)
+                                            .background(if (genreActive) ExpressiveIndigoContainer else CarbonSurface)
+                                            .border(
+                                                width = if (genreActive) 1.5.dp else 1.dp,
+                                                color = if (genreActive) ElectricCyan.copy(alpha = 0.75f) else HairlineBorder.copy(alpha = 0.65f),
+                                                shape = chipShape
+                                            )
+                                            .padding(start = 11.dp, end = 6.dp, top = 7.dp, bottom = 7.dp)
+                                    ) {
+                                        Text(
+                                            text = if (genreActive) selectedGenre else "Genres",
+                                            color = if (genreActive) ElectricCyan else TextSecondary,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (genreActive) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowDropDown,
+                                            contentDescription = "Choose genre",
+                                            tint = if (genreActive) ElectricCyan else TextSecondary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = genreMenuExpanded,
+                                        onDismissRequest = { genreMenuExpanded = false },
+                                        containerColor = CarbonElevated
+                                    ) {
+                                        genres.forEach { genre ->
+                                            val selected = selectedGenre == genre
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = if (genre == "All") "All Genres" else genre,
+                                                        color = if (selected) ElectricCyan else TextPrimary,
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                    )
+                                                },
+                                                trailingIcon = if (selected) {
+                                                    {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Check,
+                                                            contentDescription = null,
+                                                            tint = ElectricCyan,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                } else null,
+                                                onClick = {
+                                                    selectedGenre = genre
+                                                    genreMenuExpanded = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
+                    // Soft right-edge fade so horizontally scrolling chips never look abruptly chopped
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(24.dp)
+                            .height(34.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(Color.Transparent, ObsidianBg)
+                                )
+                            )
+                    )
                 }
             }
         }
@@ -1798,14 +1914,18 @@ internal fun BrowseScreen(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = if (isTv) 136.dp else 112.dp),
+                    columns = if (!isTv && useTwoColumnGrid) {
+                        GridCells.Fixed(2)
+                    } else {
+                        GridCells.Adaptive(minSize = if (isTv) 136.dp else 112.dp)
+                    },
                     contentPadding = PaddingValues(
                         start = horizontalPad,
                         end = horizontalPad,
                         top = 6.dp,
                         bottom = if (isTv) 34.dp else 112.dp
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 18.dp else 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 18.dp else if (useTwoColumnGrid) 14.dp else 12.dp),
                     verticalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else 18.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
@@ -1831,6 +1951,7 @@ internal fun BrowseScreen(
                                         }
                                     } else Modifier
                                 ),
+                            onLongClick = { quickMenuItem = item },
                             onClick = { onSelect(item) }
                         )
                     }
@@ -1868,6 +1989,60 @@ internal fun BrowseScreen(
                 browseBody()
             }
         }
+    }
+
+    quickMenuItem?.let { menuItem ->
+        AlertDialog(
+            onDismissRequest = { quickMenuItem = null },
+            containerColor = CarbonSurface,
+            title = {
+                Text(
+                    text = menuItem.name,
+                    color = TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onQuickPlay != null) {
+                        ContinueWatchingActionRow(
+                            label = if (menuItem.playedPercentage > 0.0) "Resume" else "Play",
+                            accent = ElectricCyan,
+                            onClick = {
+                                quickMenuItem = null
+                                onQuickPlay(menuItem)
+                            }
+                        )
+                    }
+                    if (onQuickToggleWatched != null) {
+                        ContinueWatchingActionRow(
+                            label = if (menuItem.isPlayed) "Mark as Unwatched" else "Mark as Watched",
+                            accent = TextPrimary,
+                            onClick = {
+                                quickMenuItem = null
+                                onQuickToggleWatched(menuItem)
+                            }
+                        )
+                    }
+                    ContinueWatchingActionRow(
+                        label = "Open Details & Options",
+                        accent = TextPrimary,
+                        onClick = {
+                            quickMenuItem = null
+                            onSelect(menuItem)
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { quickMenuItem = null }) {
+                    Text("Close", color = TextSecondary)
+                }
+            }
+        )
     }
 }
 
@@ -2171,17 +2346,17 @@ internal fun ModernPosterCard(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (is4k) ElectricCyan else ObsidianBg.copy(alpha = 0.84f))
+                                .background(ObsidianBg.copy(alpha = 0.72f))
                                 .border(
                                     0.75.dp,
-                                    if (is4k) ElectricCyan else Color.White.copy(alpha = 0.16f),
+                                    if (is4k) ElectricCyan.copy(alpha = 0.68f) else Color.White.copy(alpha = 0.2f),
                                     RoundedCornerShape(6.dp)
                                 )
                                 .padding(horizontal = 5.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = item.resolutionLabel,
-                                color = if (is4k) ObsidianBg else Color.White,
+                                color = if (is4k) ElectricCyan else Color.White,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
@@ -2195,8 +2370,8 @@ internal fun ModernPosterCard(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(ObsidianBg.copy(alpha = 0.84f))
-                                .border(0.75.dp, ElectricCyan.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                .background(ObsidianBg.copy(alpha = 0.72f))
+                                .border(0.75.dp, ElectricCyan.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
                                 .padding(horizontal = 5.dp, vertical = 2.dp)
                         ) {
                             Text(
@@ -2223,37 +2398,55 @@ internal fun ModernPosterCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(7.dp)
-                        .size(if (isTv) 26.dp else 24.dp)
+                        .size(if (isTv) 26.dp else 23.dp)
                         .clip(CircleShape)
-                        .background(WatchBadgeSkyBlue)
-                        .border(1.dp, ObsidianBg.copy(alpha = 0.35f), CircleShape),
+                        .background(ObsidianBg.copy(alpha = 0.74f))
+                        .border(1.dp, WatchBadgeSkyBlue.copy(alpha = 0.85f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = "Watched",
-                        tint = WatchBadgeOnSkyBlue,
-                        modifier = Modifier.size(if (isTv) 16.dp else 15.dp)
+                        tint = WatchBadgeSkyBlue,
+                        modifier = Modifier.size(if (isTv) 15.dp else 14.dp)
                     )
                 }
             } else if (showEpisodeCountPill) {
-                val badgeShape = RoundedCornerShape(8.dp)
+                val badgeShape = RoundedCornerShape(6.dp)
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(7.dp)
                         .clip(badgeShape)
-                        .background(WatchBadgeSkyBlue)
-                        .border(1.dp, ObsidianBg.copy(alpha = 0.35f), badgeShape)
-                        .padding(horizontal = if (isTv) 8.dp else 7.dp, vertical = 3.dp),
+                        .background(ObsidianBg.copy(alpha = 0.74f))
+                        .border(0.75.dp, WatchBadgeSkyBlue.copy(alpha = 0.58f), badgeShape)
+                        .padding(horizontal = if (isTv) 7.dp else 6.dp, vertical = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "${remainingEpisodes} EP",
-                        color = WatchBadgeOnSkyBlue,
-                        fontSize = if (isTv) 11.sp else 10.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        text = "$remainingEpisodes left",
+                        color = WatchBadgeSkyBlue,
+                        fontSize = if (isTv) 10.sp else 9.sp,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1
+                    )
+                }
+            }
+
+            if (!showWatchedCheck && item.playedPercentage > 0.0) {
+                val frac = (item.playedPercentage / 100.0).toFloat().coerceIn(0.04f, 1f)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(ObsidianBg.copy(alpha = 0.55f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(frac)
+                            .height(3.dp)
+                            .background(ElectricCyan)
                     )
                 }
             }
@@ -2261,23 +2454,23 @@ internal fun ModernPosterCard(
         Text(
             text = item.name,
             color = TextPrimary,
-            fontSize = 13.sp,
+            fontSize = 12.5.sp,
+            lineHeight = 16.sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 7.dp, start = 2.dp, end = 2.dp)
         )
         Text(
             text = listOfNotNull(
                 item.productionYear?.toString(),
-                item.communityRating?.let { String.format("%.1f", it) },
-                item.audioLabel
+                item.communityRating?.let { "★ ${String.format("%.1f", it)}" }
             ).joinToString(" · "),
             color = TextSecondary,
             fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 2.dp, end = 2.dp, bottom = 2.dp)
+            modifier = Modifier.padding(top = 1.dp, start = 2.dp, end = 2.dp, bottom = 2.dp)
         )
     }
 }
