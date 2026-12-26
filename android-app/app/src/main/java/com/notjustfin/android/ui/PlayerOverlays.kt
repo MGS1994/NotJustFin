@@ -69,8 +69,8 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -250,7 +250,7 @@ internal fun BoxScope.PlayerFloatingFeedback(
             .padding(end = 18.dp)
     ) {
         SideVerticalSliderPill(
-            icon = if (volumeFraction <= 0.01f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+            icon = if (volumeFraction <= 0.01f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
             fraction = volumeFraction,
             onDragFraction = onApplyVolume
         )

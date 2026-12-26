@@ -545,9 +545,9 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
                 combinedLibrary.addAll(smbProjection.libraryItems)
             }
 
-            if (wantsJellyfin && activeSession != null && !isOnline) {
+            if (wantsJellyfin && !isOnline) {
                 jellyfinFailed = true
-            } else if (wantsJellyfin && activeSession != null) {
+            } else if (wantsJellyfin) {
                 runCatching {
                     val candidates = TailscaleConnectionHelper.candidateUrlsFor(activeSession)
                     val resolvedUrl = if (candidates.size > 1) {

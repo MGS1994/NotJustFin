@@ -642,7 +642,10 @@ internal fun SourcesAndAccountDialog(
                                 Text(
                                     text = "Encrypt export with passphrase (AES-256)",
                                     color = TextSecondary,
-                                    fontSize = 11.5.sp
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 10.dp)
                                 )
                                 Switch(
                                     checked = encryptBackup,
@@ -896,6 +899,56 @@ internal fun SourcesAndAccountDialog(
                         }
                         if (checkingUpdate) {
                             CircularProgressIndicator(color = CinemaAmber, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+
+                val crashCtx = androidx.compose.ui.platform.LocalContext.current
+                var lastCrashLog by remember {
+                    mutableStateOf(com.notjustfin.android.data.CrashLogStore.readLastCrash(crashCtx))
+                }
+                if (!lastCrashLog.isNullOrBlank()) {
+                    Surface(
+                        color = Color(0xFF3A1818).copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color(0xFFF87171).copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Text(
+                                text = "Last Crash Log Saved",
+                                color = Color(0xFFFCA5A5),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Copy and share this report if the app crashed recently (no data is sent automatically).",
+                                color = TextSecondary,
+                                fontSize = 10.5.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ExpressiveFocusButton(
+                                    text = "Copy Log",
+                                    primary = false,
+                                    onClick = {
+                                        val cm = crashCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("NotJustFin Crash Log", lastCrashLog))
+                                        android.widget.Toast.makeText(crashCtx, "Crash log copied to clipboard", android.widget.Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ExpressiveFocusButton(
+                                    text = "Clear",
+                                    primary = false,
+                                    onClick = {
+                                        com.notjustfin.android.data.CrashLogStore.clearLastCrash(crashCtx)
+                                        lastCrashLog = null
+                                    }
+                                )
+                            }
                         }
                     }
                 }

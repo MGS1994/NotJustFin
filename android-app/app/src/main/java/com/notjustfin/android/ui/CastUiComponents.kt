@@ -37,8 +37,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -401,7 +401,7 @@ internal fun CastDevicePickerSheet(
                                 modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (castState.isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                    imageVector = if (castState.isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                                     contentDescription = "Mute TV",
                                     tint = ElectricCyan,
                                     modifier = Modifier.size(20.dp)
@@ -805,7 +805,7 @@ internal fun CastExpandedRemoteSheet(
                     modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
-                        imageVector = if (castState.isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                        imageVector = if (castState.isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                         contentDescription = "Toggle TV Mute",
                         tint = TextSecondary,
                         modifier = Modifier.size(20.dp)

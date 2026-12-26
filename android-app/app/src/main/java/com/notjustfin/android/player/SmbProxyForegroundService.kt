@@ -322,8 +322,9 @@ internal object SmbLoopbackProxyEngine {
                     workerExecutor.execute { handleClient(client) }
                 } catch (_: SocketException) {
                     break
-                } catch (_: Throwable) {
+                } catch (e: Exception) {
                     if (socket.isClosed) break
+                    android.util.Log.w("NotJustFinSmbProxy", "Accept loop error: ${e.message}")
                 }
             }
         }
