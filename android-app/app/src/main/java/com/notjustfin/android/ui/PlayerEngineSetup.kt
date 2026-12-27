@@ -484,6 +484,7 @@ internal fun createExoPlayerListener(
     isTv: Boolean,
     displaySupportsDv: Boolean,
     displayHdrCaps: DisplayDynamicRangeCaps,
+    hdmiAudioSummary: HdmiAudioCapabilitySummary,
     sessionState: PlayerSessionState,
     itemState: PlayerItemState,
     transport: PlayerTransportCoordinator,
@@ -652,7 +653,11 @@ internal fun createExoPlayerListener(
                             aCodec = codec
                             aChannels = ch
                             itemState.activeCompressedPassthrough =
-                                !getLatestAudioPassthroughMode().equals("pcm", ignoreCase = true) &&
+                                !HdmiAudioCapabilitiesHelper.shouldUseStereoPcm(
+                                    mode = getLatestAudioPassthroughMode(),
+                                    hdmiCaps = hdmiAudioSummary,
+                                    forceStereoPcm = itemState.runtimeForceStereoPcm
+                                ) &&
                                     HdmiAudioCapabilitiesHelper.isCompressedBitstreamMime(fmt.sampleMimeType) &&
                                     !itemState.preferExtensionDecoders
                         }
