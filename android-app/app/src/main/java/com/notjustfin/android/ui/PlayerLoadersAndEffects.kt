@@ -1107,6 +1107,7 @@ internal fun PlayerWindowAndEngineLifecycleEffects(
             isTv = isTv,
             displaySupportsDv = displaySupportsDv,
             displayHdrCaps = displayHdrCaps,
+            hdmiAudioSummary = hdmiAudioSummary,
             sessionState = sessionState,
             itemState = itemState,
             transport = transport,

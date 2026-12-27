@@ -429,13 +429,76 @@ object HdmiAudioCapabilitiesHelper {
         )
     }
 
+    /**
+     * Explicit ITU-R BS.775 stereo downmix matrices (input-major ordering: `coeff[in * 2 + out]`).
+     * Works around upstream Media3 bug `androidx/media#3646` where
+     * `ChannelMixingMatrix.createForConstantPower(inputChannels, 2)` orders coefficients by output
+     * channel instead of input channel, dropping the center dialogue channel in 5.1/7.1 streams.
+     */
+    internal fun createStereoDownmixMatrix(inputChannels: Int): ChannelMixingMatrix {
+        val c = 0.70710677f // 1 / sqrt(2) (-3 dB)
+        val coeffs: FloatArray = when (inputChannels) {
+            // FL, FR, FC
+            3 -> floatArrayOf(
+                1f, 0f,
+                0f, 1f,
+                c, c
+            )
+            // FL, FR, BL, BR
+            4 -> floatArrayOf(
+                1f, 0f,
+                0f, 1f,
+                c, 0f,
+                0f, c
+            )
+            // FL, FR, FC, BL, BR
+            5 -> floatArrayOf(
+                1f, 0f,
+                0f, 1f,
+                c, c,
+                c, 0f,
+                0f, c
+            )
+            // FL, FR, FC, LFE, BL, BR (5.1)
+            6 -> floatArrayOf(
+                1f, 0f,
+                0f, 1f,
+                c, c,
+                0f, 0f,
+                c, 0f,
+                0f, c
+            )
+            // FL, FR, FC, LFE, BL, BR, BC (6.1)
+            7 -> floatArrayOf(
+                1f, 0f,
+                0f, 1f,
+                c, c,
+                0f, 0f,
+                c, 0f,
+                0f, c,
+                0.5f, 0.5f
+            )
+            // FL, FR, FC, LFE, BL, BR, SL, SR (7.1)
+            8 -> floatArrayOf(
+                1f, 0f,
+                0f, 1f,
+                c, c,
+                0f, 0f,
+                0.5f, 0f,
+                0f, 0.5f,
+                0.5f, 0f,
+                0f, 0.5f
+            )
+            else -> throw IllegalArgumentException("Unsupported surround channel count: $inputChannels")
+        }
+        return ChannelMixingMatrix(inputChannels, 2, coeffs).scaleBy(c)
+    }
+
     fun buildStereoDownmixProcessor(): ChannelMixingAudioProcessor {
         return ChannelMixingAudioProcessor().apply {
             for (inputChannels in intArrayOf(3, 4, 5, 6, 7, 8)) {
                 runCatching {
-                    putChannelMixingMatrix(
-                        ChannelMixingMatrix.createForConstantPower(inputChannels, 2)
-                    )
+                    putChannelMixingMatrix(createStereoDownmixMatrix(inputChannels))
                 }
             }
         }
