@@ -2,6 +2,10 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.45.0 (2026-12-27)
+
+- fix(audio): replace buggy Media3 stereo downmix matrix and guard passthrough flag (`1e5d0cd`)
+
 ## v0.44.0 (2026-12-26)
 
 - feat(browse,refactor): refine Movies/Series browse grid and split large UI files (`b5abe13`)
