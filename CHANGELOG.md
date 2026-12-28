@@ -2,6 +2,10 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.46.0 (2026-12-28)
+
+- feat(player): add long-press 2x boost, Stats for Nerds overlay, and Tailscale HUD notice (`c6040b7`)
+
 ## v0.45.0 (2026-12-27)
 
 - fix(audio): replace buggy Media3 stereo downmix matrix and guard passthrough flag (`1e5d0cd`)
