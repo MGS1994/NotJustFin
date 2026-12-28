@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,6 +41,7 @@ import com.notjustfin.android.data.JellyfinClient
 import com.notjustfin.android.data.PlaybackPreferences
 import com.notjustfin.android.data.ServerSession
 import com.notjustfin.android.data.SyncPlayUiState
+import com.notjustfin.android.data.TailscaleConnectionHelper
 import com.notjustfin.android.data.UnifiedMediaItem
 import com.notjustfin.android.player.ActivePlayerEngine
 import com.notjustfin.android.player.DisplayDynamicRangeCaps
@@ -283,6 +285,35 @@ internal fun BoxScope.PlayerViewportAndTouchLayer(
                         }
                     )
                 }
+                .pointerInput(isLocked, hasDrawerOpen, sessionState.isPlaying) {
+                    if (isLocked || hasDrawerOpen) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val touchSlop = viewConfiguration.touchSlop
+                        val triggered = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.size != 1) return@withTimeoutOrNull false
+                                val change = pressed.first()
+                                if ((change.position - down.position).getDistance() > touchSlop) {
+                                    return@withTimeoutOrNull false
+                                }
+                            }
+                            @Suppress("UNREACHABLE_CODE")
+                            false
+                        }
+                        // withTimeoutOrNull returns null when timeout elapses without up/move/pinch
+                        if (triggered == null && sessionState.isPlaying && !itemState.activeCompressedPassthrough) {
+                            sessionState.isLongPressBoostActive = true
+                            try {
+                                waitForUpOrCancellation()
+                            } finally {
+                                sessionState.isLongPressBoostActive = false
+                            }
+                        }
+                    }
+                }
                 .pointerInput(isLocked, hasDrawerOpen, brightnessLevel, volumeFraction) {
                     var dragStartX = 0f
                     detectVerticalDragGestures(
@@ -387,7 +418,8 @@ internal fun BoxScope.PlayerOverlaysLayer(
     onUpdatePreferences: (PlaybackPreferences) -> Unit,
     onPlayNext: ((UnifiedMediaItem) -> Unit)?,
     onCastCurrentPlayback: (UnifiedMediaItem, Long) -> Unit,
-    onOpenSyncPlayDialog: (() -> Unit)?
+    onOpenSyncPlayDialog: (() -> Unit)?,
+    isTailscaleStream: Boolean = false
 ) {
     PlayerFloatingFeedback(
         isTv = isTv,
@@ -519,7 +551,27 @@ internal fun BoxScope.PlayerOverlaysLayer(
         },
         syncPlayGroupName = syncPlayState.activeGroup?.groupName,
         syncPlayParticipantCount = syncPlayState.activeGroup?.participants?.size ?: 0,
-        onOpenSyncPlay = if (canUseSyncPlay) onOpenSyncPlayDialog else null
+        onOpenSyncPlay = if (canUseSyncPlay) onOpenSyncPlayDialog else null,
+        isTailscaleStream = isTailscaleStream
+    )
+
+    val decodeModeLabel = when {
+        isUsingMpv -> "MPV libplacebo"
+        itemState.preferExtensionDecoders -> "FFmpeg"
+        else -> "HW"
+    }
+
+    LongPressSpeedBoostPill(
+        visible = sessionState.isLongPressBoostActive && !isInPipMode
+    )
+
+    StatsForNerdsOverlay(
+        visible = sessionState.showStatsForNerds && !isInPipMode && itemState.playerError == null,
+        decodeModeLabel = decodeModeLabel,
+        telemetry = itemState.telemetry,
+        droppedFrames = sessionState.liveDroppedFrames,
+        bufferAheadSec = sessionState.liveBufferAheadSec,
+        isTailscaleStream = isTailscaleStream
     )
 
     PlayerSkipSegmentPill(
@@ -802,6 +854,10 @@ internal fun PlayerDrawerLayer(
         onClearAbLoop = {
             itemState.abLoopState = AbLoopState()
             sessionState.toastLabel = "A-B loop cleared"
+        },
+        showStatsForNerds = sessionState.showStatsForNerds,
+        onToggleStatsForNerds = { enabled ->
+            sessionState.showStatsForNerds = enabled
         },
         onSelectEmbeddedAudio = { opt ->
             itemState.appliedAudioDisambiguation = true

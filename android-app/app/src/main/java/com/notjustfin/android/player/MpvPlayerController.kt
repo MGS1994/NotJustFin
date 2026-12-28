@@ -40,7 +40,8 @@ data class MpvTelemetrySnapshot(
     val isToneMapped: Boolean = false,
     val audioCodec: String = "",
     val audioChannels: String = "",
-    val activeSubtitleLabel: String = "Off"
+    val activeSubtitleLabel: String = "Off",
+    val droppedFrames: Long = 0L
 )
 
 data class MpvPlaybackState(
@@ -1064,6 +1065,12 @@ class MpvPlayerController(
         )
         val chCountFinal = if (selectedAudioChCount > 0) selectedAudioChCount else audioChRuntime
 
+        val droppedFrames = runCatching {
+            val voDrop = MPVLib.getPropertyInt("frame-drop-count") ?: 0
+            val decDrop = MPVLib.getPropertyInt("decoder-frame-drop-count") ?: 0
+            (voDrop + decDrop).coerceAtLeast(0).toLong()
+        }.getOrDefault(0L)
+
         val telemetry = MpvTelemetrySnapshot(
             width = width,
             height = height,
@@ -1075,7 +1082,8 @@ class MpvPlayerController(
             isToneMapped = isToneMapped,
             audioCodec = prettyAudioCodec,
             audioChannels = channelLabelForCount(chCountFinal),
-            activeSubtitleLabel = activeSubLabel
+            activeSubtitleLabel = activeSubLabel,
+            droppedFrames = droppedFrames
         )
 
         updateState {

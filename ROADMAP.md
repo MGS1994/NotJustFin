@@ -2,11 +2,16 @@
 
 Planned improvements and upcoming releases for **NotJustFin** (Android, Android TV & Google TV).
 
-## v0.45.0 — Player Enhancements
+## Completed — v0.46.0 (Player Enhancements)
 
-- [ ] **Long-Press `2x` Speed Boost**: Hold anywhere on the player surface to temporarily play at `2x` speed (snaps back on release).
-- [ ] **Stats for Nerds Overlay**: Live dropped frames, decode mode (`HW` / `FFmpeg` / `MPV libplacebo`), buffer health, and bitrate.
-- [ ] **Tailscale Stream Notice**: Subtle indicator in the player HUD when streaming over Tailscale.
+- [x] **Long-Press `2x` Speed Boost**: Hold anywhere on the player surface to temporarily play at `2x` speed (snaps back on release).
+- [x] **Stats for Nerds Overlay**: Live dropped frames, decode mode (`HW` / `FFmpeg` / `MPV libplacebo`), buffer health, and bitrate.
+- [x] **Tailscale Stream Notice**: Subtle indicator in the player HUD when streaming over Tailscale.
+
+## Completed — v0.45.0 (Stereo Downmix & Passthrough Hotfix)
+
+- [x] **Fixed Missing Dialogue on 5.1/7.1 Downmix**: Replaced buggy Media3 `ChannelMixingMatrix.createForConstantPower(n, 2)` (`androidx/media#3646`) with explicit ITU-R BS.775 stereo downmix matrices preserving center dialogue and muting LFE.
+- [x] **Fixed False HDMI Passthrough Flag on Phones**: Guarded `activeCompressedPassthrough` with `!HdmiAudioCapabilitiesHelper.shouldUseStereoPcm(...)` so Dialogue Boost, Night Mode, and Playback Speed stay enabled on Stereo PCM output.
 
 ## Completed — v0.44.0 (Browse Grid Refinements & UI Modularization)
 

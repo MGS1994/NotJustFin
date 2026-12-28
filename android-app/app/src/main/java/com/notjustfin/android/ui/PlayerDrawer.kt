@@ -165,7 +165,9 @@ internal fun PlayerSettingsDrawer(
     abLoopState: AbLoopState = AbLoopState(),
     onSetAbLoopA: () -> Unit = {},
     onSetAbLoopB: () -> Unit = {},
-    onClearAbLoop: () -> Unit = {}
+    onClearAbLoop: () -> Unit = {},
+    showStatsForNerds: Boolean = false,
+    onToggleStatsForNerds: (Boolean) -> Unit = {}
 ) {
     val closeFocusRequester = remember { FocusRequester() }
     val tabFocusRequesters = remember { List(3) { FocusRequester() } }
@@ -952,6 +954,17 @@ internal fun PlayerSettingsDrawer(
                             }
 
                             PlayerDrawerTab.INFO -> {
+                                item {
+                                    DrawerOptionRow(
+                                        label = if (showStatsForNerds) "Stats for Nerds Overlay (On)" else "Stats for Nerds Overlay",
+                                        selected = showStatsForNerds,
+                                        onClick = {
+                                            val next = !showStatsForNerds
+                                            onToggleStatsForNerds(next)
+                                            onShowToast(if (next) "Stats for Nerds on" else "Stats for Nerds off")
+                                        }
+                                    )
+                                }
                                 val infoRows = listOfNotNull(
                                     "Title" to (initialItem.seriesName?.let { "$it · ${initialItem.name}" } ?: initialItem.name),
                                     "Source" to when {

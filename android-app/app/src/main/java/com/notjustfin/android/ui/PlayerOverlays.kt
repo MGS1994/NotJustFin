@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Groups
@@ -675,7 +677,8 @@ internal fun PlayerCinemaHud(
     onOpenCast: () -> Unit = {},
     syncPlayGroupName: String? = null,
     syncPlayParticipantCount: Int = 0,
-    onOpenSyncPlay: (() -> Unit)? = null
+    onOpenSyncPlay: (() -> Unit)? = null,
+    isTailscaleStream: Boolean = false
 ) {
     val context = LocalContext.current
     val backFocusRequester = remember { FocusRequester() }
@@ -823,6 +826,31 @@ internal fun PlayerCinemaHud(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (isTailscaleStream) {
+                            Surface(
+                                color = ElectricCyan.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.48f))
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .background(ElectricCyan, CircleShape)
+                                    )
+                                    Text(
+                                        text = "Tailscale",
+                                        color = ElectricCyan.copy(alpha = 0.92f),
+                                        fontSize = if (isTv) 11.sp else 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
                         if (abLoopState.isActive) {
                             Surface(
                                 color = ElectricCyan.copy(alpha = 0.20f),
@@ -1472,4 +1500,110 @@ internal fun PlayerCinemaHud(
         }
     }
 }
+
+@Composable
+internal fun BoxScope.LongPressSpeedBoostPill(
+    visible: Boolean
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .statusBarsPadding()
+            .padding(top = 20.dp)
+    ) {
+        Surface(
+            color = ObsidianBg.copy(alpha = 0.78f),
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.75f))
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.FastForward,
+                    contentDescription = null,
+                    tint = ElectricCyan,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "2x",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BoxScope.StatsForNerdsOverlay(
+    visible: Boolean,
+    decodeModeLabel: String,
+    telemetry: LiveMediaTelemetry,
+    droppedFrames: Long,
+    bufferAheadSec: Float,
+    isTailscaleStream: Boolean
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier
+            .align(Alignment.TopStart)
+            .statusBarsPadding()
+            .padding(start = 16.dp, top = 64.dp)
+    ) {
+        Surface(
+            color = ObsidianBg.copy(alpha = 0.76f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+            ) {
+                val resLine = listOf(
+                    telemetry.resolutionTag.ifBlank { null },
+                    telemetry.dimensionsText.ifBlank { null },
+                    telemetry.frameRate.ifBlank { null }
+                ).filterNotNull().joinToString(" · ").ifBlank { "Detecting…" }
+                val rows = buildList {
+                    add("Decode" to decodeModeLabel)
+                    add("Video" to resLine)
+                    add("Range" to telemetry.hdrTag.ifBlank { "SDR" })
+                    add("Bitrate" to telemetry.videoBitrate.ifBlank { "—" })
+                    add("Buffer" to String.format("%.1fs ahead", bufferAheadSec))
+                    add("Dropped" to droppedFrames.toString())
+                    if (isTailscaleStream) add("Route" to "Tailscale")
+                }
+                rows.forEach { (label, value) ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = label.padEnd(8),
+                            color = ElectricCyan.copy(alpha = 0.85f),
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = value,
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 

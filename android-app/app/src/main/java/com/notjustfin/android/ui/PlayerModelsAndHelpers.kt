@@ -391,6 +391,10 @@ internal class PlayerSessionState(
     var pillHideTick by mutableIntStateOf(0)
     var seekBadgeText by mutableStateOf<String?>(null)
     var seekBadgeOnLeft by mutableStateOf(false)
+    var isLongPressBoostActive by mutableStateOf(false)
+    var showStatsForNerds by mutableStateOf(false)
+    var liveDroppedFrames by mutableLongStateOf(0L)
+    var liveBufferAheadSec by mutableFloatStateOf(0f)
 }
 
 @Stable
