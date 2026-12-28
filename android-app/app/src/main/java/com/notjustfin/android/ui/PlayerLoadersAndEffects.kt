@@ -743,7 +743,12 @@ internal fun PlayerProgressAndScrobbleEffects(
                     itemState.positionMs = livePos
                 }
                 if (livePos > 0L) itemState.latestPositionRef.set(livePos)
-                itemState.bufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                val bufPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                itemState.bufferedMs = bufPos
+                sessionState.liveBufferAheadSec = ((bufPos - livePos).coerceAtLeast(0L)) / 1000f
+                sessionState.liveDroppedFrames = runCatching {
+                    exoPlayer.videoDecoderCounters?.droppedBufferCount?.toLong()?.coerceAtLeast(0L) ?: 0L
+                }.getOrDefault(0L)
                 if (liveDur > 0L) {
                     itemState.durationMs = liveDur
                     itemState.latestDurationRef.set(liveDur)
@@ -1198,7 +1203,11 @@ internal fun PlayerMpvSyncAndTimersEffects(
         mainActivity?.isPlayerActiveForPip = mpvState.isPlaying
         if (!itemState.isScrubbing && mpvState.positionMs > 0L) itemState.positionMs = mpvState.positionMs
         if (mpvState.positionMs > 0L) itemState.latestPositionRef.set(mpvState.positionMs)
-        if (mpvState.bufferedMs > 0L) itemState.bufferedMs = mpvState.bufferedMs
+        if (mpvState.bufferedMs > 0L) {
+            itemState.bufferedMs = mpvState.bufferedMs
+            sessionState.liveBufferAheadSec = ((mpvState.bufferedMs - mpvState.positionMs).coerceAtLeast(0L)) / 1000f
+        }
+        sessionState.liveDroppedFrames = mpvState.telemetry.droppedFrames
         if (mpvState.durationMs > 0L) {
             itemState.durationMs = mpvState.durationMs
             itemState.latestDurationRef.set(mpvState.durationMs)
@@ -1269,8 +1278,9 @@ internal fun PlayerMpvSyncAndTimersEffects(
         }
     }
 
-    LaunchedEffect(itemState.mpvController, sessionState.playbackSpeed) {
-        itemState.mpvController?.setSpeed(sessionState.playbackSpeed)
+    val effectivePlaybackSpeed = if (sessionState.isLongPressBoostActive) 2f else sessionState.playbackSpeed
+    LaunchedEffect(itemState.mpvController, effectivePlaybackSpeed) {
+        itemState.mpvController?.setSpeed(effectivePlaybackSpeed)
     }
     LaunchedEffect(itemState.mpvController, itemState.subtitleOffsetMs) {
         itemState.mpvController?.setSubtitleDelayMs(itemState.subtitleOffsetMs)
@@ -1285,8 +1295,8 @@ internal fun PlayerMpvSyncAndTimersEffects(
         itemState.mpvController?.applyPreferences(effectivePlaybackPreferences)
     }
 
-    LaunchedEffect(exoPlayer, sessionState.playbackSpeed, itemState.activeCompressedPassthrough) {
-        exoPlayer.setPlaybackSpeed(if (itemState.activeCompressedPassthrough) 1f else sessionState.playbackSpeed)
+    LaunchedEffect(exoPlayer, effectivePlaybackSpeed, itemState.activeCompressedPassthrough) {
+        exoPlayer.setPlaybackSpeed(if (itemState.activeCompressedPassthrough) 1f else effectivePlaybackSpeed)
     }
     LaunchedEffect(sessionState.showHud, sessionState.isPlaying, itemState.drawerTab, sessionState.hudInteractionTick, itemState.isScrubbing) {
         if (sessionState.showHud && sessionState.isPlaying && itemState.drawerTab == null && !itemState.isScrubbing) {

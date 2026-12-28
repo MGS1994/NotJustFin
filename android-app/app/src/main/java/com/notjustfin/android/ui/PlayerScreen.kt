@@ -647,6 +647,8 @@ fun PlayerScreen(
             isSmb = isSmb,
             isOffline = isOffline,
             isExternal = isExternal,
+            isTailscaleStream = !isOffline && !isSmb && !isExternal &&
+                com.notjustfin.android.data.TailscaleConnectionHelper.isTailscaleUrl(jellyfinSession?.serverUrl),
             initialItem = initialItem,
             nextEpisode = nextEpisode,
             resizeModes = resizeModes,
