@@ -54,6 +54,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -152,7 +153,10 @@ internal fun DetailMobileLayout(
     onRetryEpisodes: () -> Unit,
     onPlay: (UnifiedMediaItem, UnifiedMediaItem?, Boolean) -> Unit,
     onSelectCastPerson: (PersonInfo) -> Unit,
-    onSelectItem: (UnifiedMediaItem) -> Unit
+    onSelectItem: (UnifiedMediaItem) -> Unit,
+    onToggleEpisodeWatched: (UnifiedMediaItem) -> Unit = {},
+    onMarkSeasonWatched: () -> Unit = {},
+    onOpenTrailer: () -> Unit = {}
 ) {
     val horizontalPad = 20.dp
     var synopsisExpanded by remember(item.id) { mutableStateOf(false) }
@@ -322,6 +326,13 @@ internal fun DetailMobileLayout(
                             label = if (isPlayed) "Unwatch" else "Watched",
                             active = isPlayed,
                             onClick = onToggleWatched,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DetailCompactActionItem(
+                            icon = Icons.Default.PlayArrow,
+                            label = "Trailer",
+                            active = false,
+                            onClick = onOpenTrailer,
                             modifier = Modifier.weight(1f)
                         )
                         if (item.type != "Series") {
@@ -529,40 +540,79 @@ internal fun DetailMobileLayout(
                             style = MaterialTheme.typography.titleLarge,
                             color = TextPrimary
                         )
-                        if (episodes.isNotEmpty() && onStartSeasonDownload != null) {
-                            val dlShape = RoundedCornerShape(10.dp)
-                            Surface(
-                                color = if (remainingToDownload > 0) CinemaAmber.copy(alpha = 0.16f) else CarbonSurface,
-                                shape = dlShape,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (remainingToDownload > 0) CinemaAmber.copy(alpha = 0.55f) else HairlineBorder
-                                ),
-                                modifier = Modifier.bouncyClickable(focusShape = dlShape) {
-                                    onSetExternalStatusNote(onStartSeasonDownload(episodes))
-                                }
+                        if (episodes.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                val seasonHasUnwatched = episodes.any { !it.isPlayed }
+                                val markShape = RoundedCornerShape(10.dp)
+                                Surface(
+                                    color = if (seasonHasUnwatched) CarbonSurface else ElectricCyan.copy(alpha = 0.14f),
+                                    shape = markShape,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (seasonHasUnwatched) HairlineBorder else ElectricCyan.copy(alpha = 0.55f)
+                                    ),
+                                    modifier = Modifier.bouncyClickable(focusShape = markShape) {
+                                        onMarkSeasonWatched()
+                                    }
                                 ) {
-                                    Icon(
-                                        imageVector = if (remainingToDownload > 0) Icons.Default.Download else Icons.Default.Check,
-                                        contentDescription = null,
-                                        tint = if (remainingToDownload > 0) CinemaAmber else ElectricCyan,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = if (remainingToDownload > 0) {
-                                            "Download Season ($remainingToDownload)"
-                                        } else {
-                                            "Season Downloaded"
-                                        },
-                                        color = if (remainingToDownload > 0) CinemaAmber else ElectricCyan,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (seasonHasUnwatched) Icons.Default.Visibility else Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = if (seasonHasUnwatched) TextSecondary else ElectricCyan,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = if (seasonHasUnwatched) "Mark All" else "All Seen",
+                                            color = if (seasonHasUnwatched) TextPrimary else ElectricCyan,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                if (onStartSeasonDownload != null) {
+                                    val dlShape = RoundedCornerShape(10.dp)
+                                    Surface(
+                                        color = if (remainingToDownload > 0) CinemaAmber.copy(alpha = 0.16f) else CarbonSurface,
+                                        shape = dlShape,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (remainingToDownload > 0) CinemaAmber.copy(alpha = 0.55f) else HairlineBorder
+                                        ),
+                                        modifier = Modifier.bouncyClickable(focusShape = dlShape) {
+                                            onSetExternalStatusNote(onStartSeasonDownload(episodes))
+                                        }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (remainingToDownload > 0) Icons.Default.Download else Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = if (remainingToDownload > 0) CinemaAmber else ElectricCyan,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = if (remainingToDownload > 0) {
+                                                    "Download ($remainingToDownload)"
+                                                } else {
+                                                    "Downloaded"
+                                                },
+                                                color = if (remainingToDownload > 0) CinemaAmber else ElectricCyan,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -769,7 +819,18 @@ internal fun DetailMobileLayout(
                                     )
                                 }
                             }
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
+                            IconButton(
+                                onClick = { onToggleEpisodeWatched(ep) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (ep.isPlayed) Icons.Default.Check else Icons.Default.Visibility,
+                                    contentDescription = if (ep.isPlayed) "Mark episode unwatched" else "Mark episode watched",
+                                    tint = if (ep.isPlayed) ElectricCyan else TextSecondary.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                             EpisodeDownloadIconButton(
                                 record = offlineDownloads[ep.id],
                                 onStartDownload = { onStartDownload(ep) },

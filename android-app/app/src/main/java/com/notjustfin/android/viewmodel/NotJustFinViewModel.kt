@@ -160,7 +160,27 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
     private var refreshJob: Job? = null
     private var scrapeJob: Job? = null
     private var playbackJob: Job? = null
-    private var pairingJob: Job? = null
+    private val syncPlayController = SyncPlayController(
+        scope = viewModelScope,
+        getUiState = { _uiState.value },
+        lookupItemById = { itemLookupById[it] },
+        onStartPlayback = { target, startFromBeginning, startPosOverride ->
+            startPlayback(
+                target = target,
+                startFromBeginning = startFromBeginning,
+                startPositionMsOverride = startPosOverride
+            )
+        }
+    )
+    private val scrobbleController = ScrobbleController(
+        scope = viewModelScope,
+        sessionManager = sessionManager,
+        uiState = _uiState
+    )
+    private val appUpdaterController = AppUpdaterController(
+        scope = viewModelScope,
+        uiState = _uiState
+    )
     private var hasAutoBackfilled = false
 
     init {
@@ -1335,338 +1355,46 @@ class NotJustFinViewModel(application: Application) : AndroidViewModel(applicati
 
     // --- Jellyfin SyncPlay (Watch Together) ---
 
-    fun refreshSyncPlayGroups() {
-        val sess = _uiState.value.session ?: return
-        viewModelScope.launch {
-            SyncPlayManager.refreshGroups(sess)
-        }
-    }
+    fun refreshSyncPlayGroups() = syncPlayController.refreshGroups()
 
-    fun createSyncPlayRoom(groupName: String) {
-        val sess = _uiState.value.session ?: return
-        viewModelScope.launch {
-            SyncPlayManager.createRoom(sess, groupName)
-        }
-    }
+    fun createSyncPlayRoom(groupName: String) = syncPlayController.createRoom(groupName)
 
-    fun joinSyncPlayRoom(groupId: String) {
-        val sess = _uiState.value.session ?: return
-        viewModelScope.launch {
-            SyncPlayManager.joinRoom(sess, groupId)
-        }
-    }
+    fun joinSyncPlayRoom(groupId: String) = syncPlayController.joinRoom(groupId)
 
-    fun leaveSyncPlayRoom() {
-        val sess = _uiState.value.session
-        viewModelScope.launch {
-            SyncPlayManager.leaveRoom(sess)
-        }
-    }
+    fun leaveSyncPlayRoom() = syncPlayController.leaveRoom()
 
-    fun startSyncPlayOnItem(item: UnifiedMediaItem, startPositionMs: Long = 0L) {
-        val sess = _uiState.value.session ?: return
-        val jfId = item.jellyfinItem?.id ?: item.id.removePrefix("jf:")
-        viewModelScope.launch {
-            if (SyncPlayManager.state.value.activeGroup == null) {
-                SyncPlayManager.createRoom(sess, "${sess.username}'s Watch Party")
-            }
-            SyncPlayManager.startItemInRoom(sess, jfId, startPositionMs)
-            val resolved = if (item.type.equals("Series", ignoreCase = true)) null else item
-            if (resolved != null) {
-                startPlayback(resolved, startPositionMsOverride = startPositionMs)
-            } else {
-                startPlayback(item, startPositionMsOverride = startPositionMs)
-            }
-        }
-    }
+    fun startSyncPlayOnItem(item: UnifiedMediaItem, startPositionMs: Long = 0L) =
+        syncPlayController.startOnItem(item, startPositionMs)
 
-    private suspend fun handleSyncPlayQueueItem(itemId: String, startPositionMs: Long) {
-        val state = _uiState.value
-        val sess = state.session ?: return
-        val currentPlayingJfId = state.activePlayback?.item?.jellyfinItem?.id
-            ?: state.activePlayback?.item?.id?.removePrefix("jf:")
-        if (currentPlayingJfId == itemId) return
-
-        val resolved = itemLookupById["jf:$itemId"] ?: runSuspendCatching {
-            val service = JellyfinClient.createService(sess.serverUrl)
-            val auth = JellyfinClient.authHeader(sess.deviceId, sess.accessToken)
-            val detail = service.getItemDetail(auth, sess.userId, itemId)
-            UnifiedMediaMapper.fromJellyfin(sess, detail)
-        }.getOrNull() ?: return
-
-        startPlayback(
-            target = resolved,
-            startFromBeginning = startPositionMs < 2000L,
-            startPositionMsOverride = startPositionMs
-        )
-    }
+    private suspend fun handleSyncPlayQueueItem(itemId: String, startPositionMs: Long) =
+        syncPlayController.handleQueueItem(itemId, startPositionMs)
 
     // --- Trakt & Simkl Device Code OAuth Pairing ---
 
-    fun startTraktPairing(clientIdInput: String, clientSecretInput: String) {
-        val cleanId = clientIdInput.trim().ifBlank { BuildConfig.TRAKT_CLIENT_ID.trim() }
-        val cleanSecret = clientSecretInput.trim().ifBlank { BuildConfig.TRAKT_CLIENT_SECRET.trim() }
-        pairingJob?.cancel()
-        pairingJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    scrobblePairing = ScrobblePairingUiState(
-                        service = "trakt",
-                        isRequestingCode = true
-                    )
-                )
-            }
-            val codeResult = ScrobbleManager.requestTraktDeviceCode(cleanId)
-            val prompt = codeResult.getOrElse { err ->
-                _uiState.update {
-                    it.copy(
-                        scrobblePairing = ScrobblePairingUiState(
-                            service = "trakt",
-                            error = err.message ?: "Unable to reach Trakt."
-                        )
-                    )
-                }
-                return@launch
-            }
-            _uiState.update {
-                it.copy(
-                    scrobblePairing = ScrobblePairingUiState(
-                        service = "trakt",
-                        prompt = prompt,
-                        isPolling = true
-                    )
-                )
-            }
-            var intervalSec = prompt.intervalSec.coerceAtLeast(2)
-            val deadlineMs = System.currentTimeMillis() + prompt.expiresInSec * 1000L
-            while (isActive && System.currentTimeMillis() < deadlineMs) {
-                delay(intervalSec * 1000L)
-                when (val outcome = ScrobbleManager.pollTraktDeviceToken(cleanId, cleanSecret, prompt.deviceCode)) {
-                    DevicePollOutcome.Pending -> Unit
-                    DevicePollOutcome.SlowDown -> intervalSec += 2
-                    is DevicePollOutcome.Success -> {
-                        withContext(Dispatchers.IO) {
-                            sessionManager.saveTraktSession(outcome.session)
-                        }
-                        _uiState.update {
-                            it.copy(
-                                traktSession = outcome.session,
-                                scrobblePairing = null
-                            )
-                        }
-                        return@launch
-                    }
-                    is DevicePollOutcome.Failed -> {
-                        _uiState.update {
-                            it.copy(
-                                scrobblePairing = ScrobblePairingUiState(
-                                    service = "trakt",
-                                    error = outcome.message
-                                )
-                            )
-                        }
-                        return@launch
-                    }
-                }
-            }
-            _uiState.update {
-                it.copy(
-                    scrobblePairing = ScrobblePairingUiState(
-                        service = "trakt",
-                        error = "Trakt pairing timed out. Try again."
-                    )
-                )
-            }
-        }
-    }
+    fun startTraktPairing(clientIdInput: String, clientSecretInput: String) =
+        scrobbleController.startTraktPairing(clientIdInput, clientSecretInput)
 
-    fun startSimklPairing(clientIdInput: String) {
-        val cleanId = clientIdInput.trim().ifBlank { BuildConfig.SIMKL_CLIENT_ID.trim() }
-        pairingJob?.cancel()
-        pairingJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    scrobblePairing = ScrobblePairingUiState(
-                        service = "simkl",
-                        isRequestingCode = true
-                    )
-                )
-            }
-            val codeResult = ScrobbleManager.requestSimklPin(cleanId)
-            val prompt = codeResult.getOrElse { err ->
-                _uiState.update {
-                    it.copy(
-                        scrobblePairing = ScrobblePairingUiState(
-                            service = "simkl",
-                            error = err.message ?: "Unable to reach Simkl."
-                        )
-                    )
-                }
-                return@launch
-            }
-            _uiState.update {
-                it.copy(
-                    scrobblePairing = ScrobblePairingUiState(
-                        service = "simkl",
-                        prompt = prompt,
-                        isPolling = true
-                    )
-                )
-            }
-            val intervalSec = prompt.intervalSec.coerceAtLeast(3)
-            val deadlineMs = System.currentTimeMillis() + prompt.expiresInSec * 1000L
-            while (isActive && System.currentTimeMillis() < deadlineMs) {
-                delay(intervalSec * 1000L)
-                when (val outcome = ScrobbleManager.pollSimklPinToken(cleanId, prompt.userCode)) {
-                    DevicePollOutcome.Pending -> Unit
-                    DevicePollOutcome.SlowDown -> delay(2000L)
-                    is DevicePollOutcome.Success -> {
-                        withContext(Dispatchers.IO) {
-                            sessionManager.saveSimklSession(outcome.session)
-                        }
-                        _uiState.update {
-                            it.copy(
-                                simklSession = outcome.session,
-                                scrobblePairing = null
-                            )
-                        }
-                        return@launch
-                    }
-                    is DevicePollOutcome.Failed -> {
-                        _uiState.update {
-                            it.copy(
-                                scrobblePairing = ScrobblePairingUiState(
-                                    service = "simkl",
-                                    error = outcome.message
-                                )
-                            )
-                        }
-                        return@launch
-                    }
-                }
-            }
-            _uiState.update {
-                it.copy(
-                    scrobblePairing = ScrobblePairingUiState(
-                        service = "simkl",
-                        error = "Simkl PIN expired. Try again."
-                    )
-                )
-            }
-        }
-    }
+    fun startSimklPairing(clientIdInput: String) =
+        scrobbleController.startSimklPairing(clientIdInput)
 
-    fun cancelScrobblePairing() {
-        pairingJob?.cancel()
-        pairingJob = null
-        _uiState.update { it.copy(scrobblePairing = null) }
-    }
+    fun cancelScrobblePairing() = scrobbleController.cancelPairing()
 
-    fun disconnectTrakt() {
-        pairingJob?.cancel()
-        sessionManager.clearTraktSession()
-        _uiState.update { it.copy(traktSession = ScrobbleServiceSession(), scrobblePairing = null) }
-    }
+    fun disconnectTrakt() = scrobbleController.disconnectTrakt()
 
-    fun disconnectSimkl() {
-        pairingJob?.cancel()
-        sessionManager.clearSimklSession()
-        _uiState.update { it.copy(simklSession = ScrobbleServiceSession(), scrobblePairing = null) }
-    }
+    fun disconnectSimkl() = scrobbleController.disconnectSimkl()
 
-    fun checkForUpdateManually(onFoundOpenDialog: () -> Unit = {}) {
-        val current = _uiState.value
-        if (current.checkingUpdate) return
-        if (current.availableUpdate != null) {
-            _uiState.update { it.copy(showUpdateDialog = true) }
-            onFoundOpenDialog()
-            return
-        }
-        viewModelScope.launch {
-            _uiState.update { it.copy(checkingUpdate = true, updateStatusNote = null) }
-            val found = AppUpdater.checkForUpdate()
-            if (found != null) {
-                _uiState.update {
-                    it.copy(
-                        checkingUpdate = false,
-                        availableUpdate = found,
-                        showUpdateDialog = true
-                    )
-                }
-                onFoundOpenDialog()
-            } else {
-                _uiState.update {
-                    it.copy(
-                        checkingUpdate = false,
-                        updateStatusNote = "NotJustFin v${BuildConfig.VERSION_NAME} is up to date."
-                    )
-                }
-            }
-        }
-    }
+    // --- In-App GitHub Release Updater ---
 
-    fun dismissUpdateDialog() {
-        _uiState.update { state ->
-            if (!state.updateProgress.isDownloading) state.copy(showUpdateDialog = false) else state
-        }
-    }
+    fun checkForUpdateManually(onFoundOpenDialog: () -> Unit = {}) =
+        appUpdaterController.checkForUpdateManually(onFoundOpenDialog)
 
-    fun downloadOrInstallUpdate(context: Context) {
-        val state = _uiState.value
-        val rel = state.availableUpdate ?: return
-        if (state.installLaunchStatus == InstallLaunchStatus.SIGNATURE_MISMATCH) {
-            AppUpdater.openReleasePage(context, rel)
-            return
-        }
-        val readyFile = state.updateProgress.downloadedFile
-        if (readyFile != null && readyFile.exists()) {
-            val status = AppUpdater.launchApkInstaller(context, readyFile)
-            if (status == InstallLaunchStatus.INVALID_APK) {
-                runCatching { readyFile.delete() }
-                _uiState.update {
-                    it.copy(
-                        installLaunchStatus = status,
-                        updateProgress = UpdateDownloadProgress()
-                    )
-                }
-            } else {
-                _uiState.update { it.copy(installLaunchStatus = status) }
-            }
-        } else {
-            _uiState.update { it.copy(installLaunchStatus = null) }
-            viewModelScope.launch {
-                val file = AppUpdater.downloadApk(context, rel) { prog ->
-                    _uiState.update { it.copy(updateProgress = prog) }
-                }
-                if (file != null) {
-                    val status = AppUpdater.launchApkInstaller(context, file)
-                    if (status == InstallLaunchStatus.INVALID_APK) {
-                        runCatching { file.delete() }
-                        _uiState.update {
-                            it.copy(
-                                installLaunchStatus = status,
-                                updateProgress = UpdateDownloadProgress()
-                            )
-                        }
-                    } else {
-                        _uiState.update { it.copy(installLaunchStatus = status) }
-                    }
-                }
-            }
-        }
-    }
+    fun dismissUpdateDialog() = appUpdaterController.dismissUpdateDialog()
 
-    fun bypassSignatureAndInstall(context: Context) {
-        if (!BuildConfig.DEBUG) return
-        val file = _uiState.value.updateProgress.downloadedFile ?: return
-        if (!file.exists()) return
-        val status = AppUpdater.launchApkInstaller(
-            context = context,
-            apkFile = file,
-            bypassSignatureCheck = BuildConfig.DEBUG
-        )
-        _uiState.update { it.copy(installLaunchStatus = status) }
-    }
+    fun downloadOrInstallUpdate(context: Context) =
+        appUpdaterController.downloadOrInstallUpdate(context)
+
+    fun bypassSignatureAndInstall(context: Context) =
+        appUpdaterController.bypassSignatureAndInstall(context)
 
     private fun UnifiedMediaItem.matchesSmbSeriesOrPath(other: UnifiedMediaItem): Boolean {
         return (smbRelativePath != null && smbRelativePath == other.smbRelativePath) ||

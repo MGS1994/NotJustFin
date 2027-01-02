@@ -152,6 +152,7 @@ internal fun DetailScreen(
     var episodesReloadTick by remember(initialItem.id) { mutableIntStateOf(0) }
     var lastSyncedInitialItem by remember(initialItem.id) { mutableStateOf(initialItem) }
     var showFixMatch by remember { mutableStateOf(false) }
+    var externalStatusNote by remember(initialItem.id) { mutableStateOf<String?>(null) }
     var similarItems by remember(initialItem.id) { mutableStateOf<List<UnifiedMediaItem>>(emptyList()) }
     var selectedCastPerson by remember(initialItem.id) { mutableStateOf<PersonInfo?>(null) }
     var castFilmography by remember(selectedCastPerson?.name, selectedCastPerson?.id) {
@@ -271,6 +272,83 @@ internal fun DetailScreen(
                 }
             }
             withContext(Dispatchers.Main) { onMetadataUpdated() }
+        }
+    }
+
+    fun toggleEpisodeWatched(ep: UnifiedMediaItem) {
+        val nextPlayed = !ep.isPlayed
+        episodes = episodes.map { if (it.id == ep.id) it.copy(isPlayed = nextPlayed, playedPercentage = if (nextPlayed) 100.0 else 0.0) else it }
+        if (isSmb) {
+            val updatedSmb = item.smbEpisodes.map { if (it.id == ep.id) it.copy(isPlayed = nextPlayed, playedPercentage = if (nextPlayed) 100.0 else 0.0) else it }
+            val unplayedCount = updatedSmb.count { !it.isPlayed }
+            item = item.copy(smbEpisodes = updatedSmb, unplayedItemCount = unplayedCount, isPlayed = updatedSmb.isNotEmpty() && unplayedCount == 0)
+            isPlayed = item.isPlayed
+        }
+        scope.launch(Dispatchers.IO) {
+            if (isSmb) {
+                smbDb.setWatched(ep.id, nextPlayed)
+            } else if (jellyfinSession != null && ep.jellyfinItem != null) {
+                runCatching {
+                    val service = JellyfinClient.createService(jellyfinSession.serverUrl)
+                    val auth = JellyfinClient.authHeader(jellyfinSession.deviceId, jellyfinSession.accessToken)
+                    if (nextPlayed) service.markPlayed(auth, jellyfinSession.userId, ep.jellyfinItem.id)
+                    else service.markUnplayed(auth, jellyfinSession.userId, ep.jellyfinItem.id)
+                }
+            }
+            withContext(Dispatchers.Main) { onMetadataUpdated() }
+        }
+    }
+
+    fun markSeasonWatched() {
+        val targetEps = episodes
+        if (targetEps.isEmpty()) return
+        val nextPlayed = targetEps.any { !it.isPlayed }
+        val targetIds = targetEps.map { it.id }.toSet()
+        episodes = episodes.map { it.copy(isPlayed = nextPlayed, playedPercentage = if (nextPlayed) 100.0 else 0.0) }
+        if (isSmb) {
+            val updatedSmb = item.smbEpisodes.map {
+                if (it.id in targetIds) it.copy(isPlayed = nextPlayed, playedPercentage = if (nextPlayed) 100.0 else 0.0) else it
+            }
+            val unplayedCount = updatedSmb.count { !it.isPlayed }
+            item = item.copy(smbEpisodes = updatedSmb, unplayedItemCount = unplayedCount, isPlayed = updatedSmb.isNotEmpty() && unplayedCount == 0)
+            isPlayed = item.isPlayed
+        }
+        externalStatusNote = if (nextPlayed) "Marked season watched" else "Marked season unwatched"
+        scope.launch(Dispatchers.IO) {
+            if (isSmb) {
+                targetEps.forEach { ep -> smbDb.setWatched(ep.id, nextPlayed) }
+            } else if (jellyfinSession != null) {
+                val service = JellyfinClient.createService(jellyfinSession.serverUrl)
+                val auth = JellyfinClient.authHeader(jellyfinSession.deviceId, jellyfinSession.accessToken)
+                targetEps.forEach { ep ->
+                    val jfId = ep.jellyfinItem?.id ?: return@forEach
+                    runCatching {
+                        if (nextPlayed) service.markPlayed(auth, jellyfinSession.userId, jfId)
+                        else service.markUnplayed(auth, jellyfinSession.userId, jfId)
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) { onMetadataUpdated() }
+        }
+    }
+
+    fun openTrailer() {
+        val directTrailerUrl = item.jellyfinItem?.remoteTrailers
+            ?.firstOrNull { !it.url.isNullOrBlank() }
+            ?.url
+            ?.trim()
+        val targetUrl = directTrailerUrl ?: run {
+            val q = listOfNotNull(item.name, item.productionYear?.toString(), "official trailer")
+                .joinToString(" ")
+            "https://www.youtube.com/results?search_query=${android.net.Uri.encode(q)}"
+        }
+        runCatching {
+            context.startActivity(
+                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(targetUrl))
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure {
+            externalStatusNote = "No app found to open trailer."
         }
     }
 
@@ -417,7 +495,6 @@ internal fun DetailScreen(
         onPlay(primaryTarget, primaryNext, true)
     }
 
-    var externalStatusNote by remember(initialItem.id) { mutableStateOf<String?>(null) }
     var lastExternalTarget by remember(initialItem.id) { mutableStateOf<UnifiedMediaItem?>(null) }
     LaunchedEffect(externalStatusNote) {
         if (externalStatusNote != null) {
@@ -524,7 +601,9 @@ internal fun DetailScreen(
             onRetryEpisodes = { episodesReloadTick++ },
             onPlay = onPlay,
             onSelectCastPerson = { selectedCastPerson = it },
-            onSelectItem = onSelectItem
+            onSelectItem = onSelectItem,
+            onMarkSeasonWatched = ::markSeasonWatched,
+            onOpenTrailer = ::openTrailer
         )
     } else {
         DetailMobileLayout(
@@ -567,7 +646,10 @@ internal fun DetailScreen(
             onRetryEpisodes = { episodesReloadTick++ },
             onPlay = onPlay,
             onSelectCastPerson = { selectedCastPerson = it },
-            onSelectItem = onSelectItem
+            onSelectItem = onSelectItem,
+            onToggleEpisodeWatched = ::toggleEpisodeWatched,
+            onMarkSeasonWatched = ::markSeasonWatched,
+            onOpenTrailer = ::openTrailer
         )
     }
 
@@ -641,7 +723,9 @@ private fun DetailTvLayout(
     onRetryEpisodes: () -> Unit,
     onPlay: (UnifiedMediaItem, UnifiedMediaItem?, Boolean) -> Unit,
     onSelectCastPerson: (PersonInfo) -> Unit,
-    onSelectItem: (UnifiedMediaItem) -> Unit
+    onSelectItem: (UnifiedMediaItem) -> Unit,
+    onMarkSeasonWatched: () -> Unit = {},
+    onOpenTrailer: () -> Unit = {}
 ) {
     val horizontalPad = 42.dp
     val listState = rememberLazyListState()
@@ -835,6 +919,14 @@ private fun DetailTvLayout(
                         onClick = onToggleFavorite
                     )
 
+                    ExpressiveFocusButton(
+                        text = "Trailer",
+                        icon = Icons.Default.PlayArrow,
+                        primary = false,
+                        onFocused = { focusedEpisode = null },
+                        onClick = onOpenTrailer
+                    )
+
                     val watchTogetherTarget = if (item.type == "Series") {
                         episodes.firstOrNull { !it.isPlayed } ?: episodes.firstOrNull()
                     } else {
@@ -971,6 +1063,38 @@ private fun DetailTvLayout(
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                                 )
+                            }
+                            val seasonHasUnwatched = episodes.any { !it.isPlayed }
+                            val markSeasonShape = RoundedCornerShape(10.dp)
+                            Surface(
+                                color = if (seasonHasUnwatched) CarbonSurface else ElectricCyan.copy(alpha = 0.16f),
+                                shape = markSeasonShape,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (seasonHasUnwatched) HairlineBorder else ElectricCyan.copy(alpha = 0.6f)
+                                ),
+                                modifier = Modifier.bouncyClickable(focusShape = markSeasonShape) {
+                                    onMarkSeasonWatched()
+                                }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = if (seasonHasUnwatched) TextSecondary else ElectricCyan,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (seasonHasUnwatched) "Mark Season Watched" else "Season Watched",
+                                        color = if (seasonHasUnwatched) TextPrimary else ElectricCyan,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }

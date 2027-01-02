@@ -148,7 +148,8 @@ data class JellyfinItem(
     @SerializedName("ProviderIds") val providerIds: Map<String, String>? = null,
     @SerializedName("UserData") val userData: UserItemData? = null,
     @SerializedName("DateCreated") val dateCreated: String? = null,
-    @SerializedName("ChildCount") val childCount: Int? = null
+    @SerializedName("ChildCount") val childCount: Int? = null,
+    @SerializedName("RemoteTrailers") val remoteTrailers: List<RemoteTrailerInfo>? = null
 ) {
     val id: String get() = rawId.orEmpty()
     val name: String get() = rawName?.takeIf { it.isNotBlank() } ?: "Untitled"
@@ -411,3 +412,21 @@ data class SyncPlayReadyRequest(
 data class SyncPlayPingRequest(
     @SerializedName("Ping") val ping: Long
 )
+
+data class RemoteTrailerInfo(
+    @SerializedName("Url") val url: String? = null,
+    @SerializedName("Name") val name: String? = null
+)
+
+data class RemoteSubtitleInfo(
+    @SerializedName("Id") val id: String? = null,
+    @SerializedName("Name") val name: String? = null,
+    @SerializedName("ProviderName") val providerName: String? = null,
+    @SerializedName("Format") val format: String? = null,
+    @SerializedName("ThreeLetterISOLanguageName") val language: String? = null,
+    @SerializedName("DownloadCount") val downloadCount: Int? = null,
+    @SerializedName("CommunityRating") val communityRating: Float? = null,
+    @SerializedName("IsHashMatch") val isHashMatch: Boolean? = null,
+    @SerializedName("IsHearingImpaired") val isHearingImpaired: Boolean? = null
+)
+

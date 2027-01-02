@@ -167,7 +167,8 @@ internal fun PlayerSettingsDrawer(
     onSetAbLoopB: () -> Unit = {},
     onClearAbLoop: () -> Unit = {},
     showStatsForNerds: Boolean = false,
-    onToggleStatsForNerds: (Boolean) -> Unit = {}
+    onToggleStatsForNerds: (Boolean) -> Unit = {},
+    jellyfinSession: com.notjustfin.android.data.ServerSession? = null
 ) {
     val closeFocusRequester = remember { FocusRequester() }
     val tabFocusRequesters = remember { List(3) { FocusRequester() } }
@@ -496,6 +497,16 @@ internal fun PlayerSettingsDrawer(
                                                     onClick = onSwitchToMpvForDualSubs
                                                 )
                                             }
+                                        }
+                                    }
+                                    val jfItemIdForSubs = initialItem.jellyfinItem?.id?.takeIf { it.isNotBlank() }
+                                    if (!isOffline && !isSmb && jellyfinSession != null && jfItemIdForSubs != null) {
+                                        item {
+                                            RemoteSubtitleSearchSection(
+                                                session = jellyfinSession,
+                                                jellyfinItemId = jfItemIdForSubs,
+                                                onShowToast = onShowToast
+                                            )
                                         }
                                     }
                                 } else {
