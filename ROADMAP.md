@@ -2,6 +2,13 @@
 
 Planned improvements and upcoming releases for **NotJustFin** (Android, Android TV & Google TV).
 
+## Completed — v0.47.0 (Subtitle Search, Episode Watched Toggles, Trailers & ViewModel Modularization)
+
+- [x] **ViewModel Modularization**: Extracted `SyncPlayController.kt`, `ScrobbleController.kt` (Trakt/Simkl), and `AppUpdaterController.kt` from `NotJustFinViewModel.kt`.
+- [x] **In-App Remote Subtitle Search**: Search and download subtitles via Jellyfin (`/Items/{id}/RemoteSearch/Subtitles`) directly inside the player **Subtitles** drawer.
+- [x] **Mark Episode & Season Watched**: Per-episode watched/unwatched toggle (mobile) and **Mark Season Watched / Unwatched** pill (mobile & TV) for both Jellyfin and SMB.
+- [x] **Trailer Button & Cast/Director Filmography**: Added quick **Trailer** button (Jellyfin `RemoteTrailers` with YouTube search fallback) on mobile & TV detail pages alongside interactive cast/director filmography.
+
 ## Completed — v0.46.0 (Player Enhancements)
 
 - [x] **Long-Press `2x` Speed Boost**: Hold anywhere on the player surface to temporarily play at `2x` speed (snaps back on release).
@@ -27,6 +34,6 @@ Planned improvements and upcoming releases for **NotJustFin** (Android, Android 
 - [x] **Fixes, Diagnostics & Hygiene**: Fixed clipped AES-256 label, added local `CrashLogStore` + Copy/Clear card in **Sources & Account**, narrowed `SmbProxyForegroundService` catch with logging, and cleared all Kotlin compiler warnings.
 
 ## Future / Backlog
-- [ ] **ViewModel Modularization**: Extract `SyncPlay`, `Scrobble` (Trakt/Simkl), and `AppUpdater` logic from `NotJustFinViewModel.kt`.
-- [ ] **In-App Remote Subtitle Search**: Jellyfin `/Items/{id}/RemoteSearch/Subtitles` inside the player Subtitles drawer.
+- [ ] **Smart Auto-Download Next Episode(s)**: Automatically queue next 1–3 unwatched episodes over unmetered Wi-Fi.
+- [ ] **Shuffle / Play Random Episode & Pick for Me**: One-tap random episode on TV series pages and random unwatched movie picker on Movies browse.
 - [ ] **README Media**: Add landscape player and Android TV screenshots (and optional short demo GIF/video).

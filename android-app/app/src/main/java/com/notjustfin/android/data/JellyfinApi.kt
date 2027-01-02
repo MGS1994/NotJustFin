@@ -208,6 +208,23 @@ interface JellyfinService {
         @Query("Fields") fields: String = "Overview,Genres,MediaSources,ImageTags"
     ): ItemsResponse
 
+    // --- Remote Subtitle Search (OpenSubtitles / Jellyfin Plugins) ---
+
+    @GET("Items/{itemId}/RemoteSearch/Subtitles/{language}")
+    suspend fun searchRemoteSubtitles(
+        @Header("Authorization") authHeader: String,
+        @Path("itemId") itemId: String,
+        @Path("language") language: String,
+        @Query("isPerfectMatch") isPerfectMatch: Boolean? = null
+    ): List<RemoteSubtitleInfo>
+
+    @POST("Items/{itemId}/RemoteSearch/Subtitles/{subtitleId}")
+    suspend fun downloadRemoteSubtitle(
+        @Header("Authorization") authHeader: String,
+        @Path("itemId") itemId: String,
+        @Path("subtitleId") subtitleId: String
+    )
+
     // --- Jellyfin 10.9+ SyncPlay Watch Together ---
 
     @GET("SyncPlay/List")

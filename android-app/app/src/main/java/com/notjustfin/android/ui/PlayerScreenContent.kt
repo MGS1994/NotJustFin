@@ -419,7 +419,8 @@ internal fun BoxScope.PlayerOverlaysLayer(
     onPlayNext: ((UnifiedMediaItem) -> Unit)?,
     onCastCurrentPlayback: (UnifiedMediaItem, Long) -> Unit,
     onOpenSyncPlayDialog: (() -> Unit)?,
-    isTailscaleStream: Boolean = false
+    isTailscaleStream: Boolean = false,
+    jellyfinSession: ServerSession? = null
 ) {
     PlayerFloatingFeedback(
         isTv = isTv,
@@ -859,6 +860,7 @@ internal fun PlayerDrawerLayer(
         onToggleStatsForNerds = { enabled ->
             sessionState.showStatsForNerds = enabled
         },
+        jellyfinSession = jellyfinSession,
         onSelectEmbeddedAudio = { opt ->
             itemState.appliedAudioDisambiguation = true
             if (isUsingMpv) {
