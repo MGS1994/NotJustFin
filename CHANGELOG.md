@@ -2,6 +2,10 @@
 
 All notable updates to **NotJustFin** are documented automatically on every GitHub release.
 
+## v0.47.0 (2027-01-02)
+
+- feat(v0.47.0): remote subtitle search, episode/season watched toggles, trailer button, and ViewModel split (`5fca812`)
+
 ## v0.46.0 (2026-12-28)
 
 - feat(player): add long-press 2x boost, Stats for Nerds overlay, and Tailscale HUD notice (`c6040b7`)
